@@ -3,7 +3,7 @@
 import { G, PARTS, pinPos, LED_COL, LED_VF, SEG_ON, rot } from './parts.js';
 import { Editor, emptyDoc, cleanDoc, paletteHTML } from './editor.js';
 import { buildAnalog, wireFlow, analyzeNet } from './net.js';
-import { Circuit, logspace, linspace, spectrum, isFromVf } from './engine.js';
+import { Circuit, logspace, linspace, spectrum, isFromVf, bodeSummary } from './engine.js';
 import { Logic, truthTable, minimize, sopTeX, X } from './logic.js';
 import { Scope, LinePlot, CH } from './plot.js';
 import { fmtSI, parseSI, nice125 } from './units.js';
@@ -133,19 +133,21 @@ export function createLab(host, opt) {
   // ================================================================ アナログ
   function analog() {
     let net = null, sim = null, flow = null, ph = null, cph = null, vmax = 5, imax = 1e-9, rev = 0;
-    let win = set.win || 5e-3, h = win / 1000, acc = 0; const buf = { t: [], y: new Map() };
+    let win = set.win || 5e-3, h = win / 1000, acc = 0, fmax = 0, note = ''; const buf = { t: [], y: new Map() };
     let probes = (set.ch || []).map(parseProbe).filter(Boolean);
     function parseProbe(s) { const m = /^([VIPN]):([A-Za-z]\w*)(?:\.(\d))?$/.exec(s); return m ? { k: m[1], id: m[2], pin: +(m[3] || 0), key: s } : null; }
     const read = (p) => { const el = sim && sim.el(p.id); if (!el) return NaN; return p.k === 'N' ? sim.v(el.n[p.pin] ?? -1) : p.k === 'V' ? sim.elV(el) : p.k === 'I' ? sim.elI(el) : sim.elP(el); };
     const pname = (p) => (p.k === 'N' ? `${p.id}.${['a', 'b', 'c', 'd'][p.pin]}の電位` : `${p.id}の${{ V: '電圧', I: '電流', P: '電力' }[p.k]}`);
-    function setH() { const fs = net.els.filter(e => (e.k === 'V' || e.k === 'I') && ['sin', 'sq', 'tri', 'saw'].includes(e.p.w)).map(e => e.p.f).filter(f => f > 0); h = Math.min(win / 1000, ...fs.map(f => 1 / f / 100)); if (win / h > 60000) h = win / 60000; }
+    function setH() { const fs = net.els.filter(e => (e.k === 'V' || e.k === 'I') && ['sin', 'sq', 'tri', 'saw'].includes(e.p.w)).map(e => e.p.f).filter(f => f > 0); fmax = Math.max(0, ...fs); h = Math.min(win / 1000, ...fs.map(f => 1 / f / 100)); if (win / h > 60000) h = win / 60000; }
     function rebuild(doc) {
       err = null; net = buildAnalog(doc); flow = wireFlow(net.A); ph = new Float64Array(net.A.edges.length); cph = new Map();
       probes = probes.filter(p => net.els.some(e => e.id === p.id)); sim = null; rev++;
       if (net.empty) { msg(''); clearBuf(); runBtn(); ed.paintFlow(null); return; }
       sim = new Circuit(net.els, net.nn); start();
     }
-    function start() { err = null; clearBuf(); vmax = 1; imax = 1e-9; setH(); try { sim.start(!!set.op); msg(net.warn.join('。')); } catch (e) { err = e; msg(e.message, true); } push(); runBtn(); }
+    function start() { err = null; clearBuf(); vmax = 1; imax = 1e-9; setH(); try { sim.start(!!set.op); note = ''; msg(net.warn.join('。')); } catch (e) { err = e; msg(e.message, true); } push(); runBtn(); }
+    // 波形を信用できないときの知らせ：電源の1周期に対して刻みが粗い／回路の動きが刻みより速い
+    function rough() { return fmax * h > 1 / 19 ? `電源の周波数（${fmtSI(fmax, 'Hz')}）に対して横軸が広すぎるため、波形は正しくありません。横軸を縮めてください` : sim.coarse ? 'この回路には、計算の刻みより速い動き（高い周波数の振動など）があるため、波形は正しくない可能性があります。横軸を縮めてください' : ''; }
     function clearBuf() { buf.t = []; buf.y = new Map(probes.map(p => [p.key, []])); if (scope) scope.setData(buf.t, chs()); }
     function push() { if (!sim || err) return; buf.t.push(sim.t); for (const p of probes) buf.y.get(p.key).push(read(p)); }
     let scope = null, chMeta = new Map();
@@ -173,6 +175,7 @@ export function createLab(host, opt) {
           const t0 = performance.now(); let n = 0;
           while (acc >= h) { sim.step(h); push(); acc -= h; n++; if ((n & 15) === 0 && performance.now() - t0 > 14) { acc = 0; C.slow = true; break; } }
           trim();
+          const r = rough(); if (r !== note) { note = r; msg([...net.warn, r].filter(Boolean).join('。'), !!r); }
           if (set.stop && sim.t >= win * 1.02) { running = false; runBtn(); }
         }
         paint(go ? dt : 0);
@@ -254,13 +257,13 @@ export function createLab(host, opt) {
         const run = () => {
           seen = rev; const note = $('.an-note', box);
           try {
-            const s2 = new Circuit(net.els.map(e => ({ ...e })), net.nn), f = logspace(a.f0, a.f1, 241), R = s2.ac(a.src, f), p = parseProbe(a.out), el = s2.el(p.id), v = (r, n) => (n < 0 ? [0, 0] : [r.re[n], r.im[n]]);
-            const H = R.map(r => { if (p.k === 'N') return v(r, el.n[p.pin]); if (p.k === 'V') { const [i, j] = el.k === 'Q' || el.k === 'M' ? [1, 2] : el.k === 'E' || el.k === 'G' ? [2, 3] : [0, 1]; const x = v(r, el.n[i]), y = v(r, el.n[j]); return [x[0] - y[0], x[1] - y[1]]; } return acI(s2, el, r); });
-            const mag = H.map(([x, y]) => 20 * Math.log10(Math.hypot(x, y) || 1e-30)); let prev = 0; const ph = H.map(([x, y], i) => { let d = Math.atan2(y, x) * 180 / Math.PI; if (i) { while (d - prev > 180) d -= 360; while (d - prev < -180) d += 360; } prev = d; return d; });
-            const k = mag.indexOf(Math.max(...mag)), top = mag[k], cut = []; for (let i = 1; i < f.length; i++) if ((mag[i - 1] - top + 3.0103) * (mag[i] - top + 3.0103) < 0) cut.push(f[i - 1] * (f[i] / f[i - 1]) ** ((top - 3.0103 - mag[i - 1]) / (mag[i] - mag[i - 1])));
+            const s2 = new Circuit(net.els.map(e => ({ ...e })), net.nn), p = parseProbe(a.out), el = s2.el(p.id), v = (r, n) => (n < 0 ? [0, 0] : [r.re[n], r.im[n]]);
+            const pick = (r) => { if (p.k === 'N') return v(r, el.n[p.pin]); if (p.k === 'V') { const [i, j] = el.k === 'Q' || el.k === 'M' ? [1, 2] : el.k === 'E' || el.k === 'G' ? [2, 3] : [0, 1]; const x = v(r, el.n[i]), y = v(r, el.n[j]); return [x[0] - y[0], x[1] - y[1]]; } return acI(s2, el, r); };
+            const R = s2.ac(a.src, logspace(a.f0, a.f1, 241), r => Math.hypot(...pick(r))), f = R.map(r => r.f), H = R.map(pick), mag = H.map(([x, y]) => 20 * Math.log10(Math.hypot(x, y) || 1e-30)); let prev = 0; const ph = H.map(([x, y], i) => { let d = Math.atan2(y, x) * 180 / Math.PI; if (i) { while (d - prev > 180) d -= 360; while (d - prev < -180) d += 360; } prev = d; return d; });
+            const B = bodeSummary(f, mag), { top, cut } = B;
             const unit = p.k === 'I' ? '（A/入力1）' : '';
             pl.set({ x: f, logX: true, xUnit: 'Hz', xName: 'f =', marks: cut.slice(0, 2).map(c => ({ x: c, label: `−3 dB ${fmtSI(c, 'Hz')}` })), panes: [{ label: `利得 [dB]${unit}`, plain: true, unit: ' dB', step: 20, min: top - 120, series: [{ name: '利得', color: CH[1], y: mag }] }, { label: '位相 [°]', plain: true, unit: '°', step: 45, series: [{ name: '位相', color: CH[0], y: ph }] }] });
-            note.textContent = `最大 ${top.toFixed(2).replace('-', '−')} dB（${fmtSI(10 ** (top / 20), '', 4)}倍、f = ${fmtSI(f[k], 'Hz')}）${cut.length ? `・−3 dB：${cut.map(c => fmtSI(c, 'Hz', 4)).join('、')}` : ''}${cut.length === 2 ? `・帯域幅 ${fmtSI(cut[1] - cut[0], 'Hz')}（Q ≈ ${(f[k] / (cut[1] - cut[0])).toFixed(2)}）` : ''}`;
+            note.textContent = `最大 ${(Math.abs(top) < 5e-3 ? 0 : top).toFixed(2).replace('-', '−')} dB（${fmtSI(10 ** (top / 20), '', 4)}倍、f = ${fmtSI(B.f, 'Hz')}）${cut.length ? `・−3 dB：${cut.map(c => fmtSI(c, 'Hz', 4)).join('、')}` : ''}${B.kind ? `・${B.kind === 'stop' ? `谷 ${fmtSI(B.f0, 'Hz', 4)}・阻止帯域の幅` : '帯域幅'} ${fmtSI(B.bw, 'Hz')}（Q ≈ ${+B.Q.toPrecision(3)}）` : ''}`;
           } catch (e) { pl.set({ x: [], panes: [], empty: '計算できませんでした' }); note.textContent = e.message; }
         };
         bindK(box, a, run); run(); return { destroy: () => pl.destroy(), frame: () => { if (seen !== rev) run(); } };
@@ -296,7 +299,7 @@ export function createLab(host, opt) {
         const els = net.els;
         box.innerHTML = `<div class="op-wrap"><table class="mt op"><thead><tr><th>部品</th><th>電圧</th><th>電流</th><th>電力</th></tr></thead><tbody>${els.map(e => `<tr data-id="${esc(e.id)}"><th>${esc(e.id)}</th><td></td><td></td><td></td></tr>`).join('')}</tbody><tfoot><tr><th>合計</th><td></td><td></td><td></td></tr></tfoot></table></div><p class="an-note"></p><p class="muted small">今の瞬間の値です。電流は部品の端子1（＋側・左側）から流れこむ向きが正。電力は消費が正、供給が負で、合計はいつも 0 になります（オペアンプは電源端子を省いているので、その分は「U」の行に入ります）。</p>`;
         const rows = $$('tbody tr', box).map(tr => [els.find(e => e.id === tr.dataset.id).id, $$('td', tr)]); let k = 1;
-        return { frame(dt) { k += dt; if (k < 0.12 || !sim || err) return; k = 0; let s = 0, pos = 0; for (const [id, td] of rows) { const e = sim.el(id); if (!e) return; const P = sim.elP(e); s += P; if (P > 0) pos += P; td[0].textContent = fmtSI(sim.elV(e), 'V'); td[1].textContent = fmtSI(sim.elI(e), 'A'); td[2].textContent = fmtSI(P, 'W'); td[2].classList.toggle('neg', P < -1e-15); } $('tfoot', box).querySelectorAll('td')[2].textContent = fmtSI(Math.abs(s) < 1e-6 * pos + 1e-9 ? 0 : s, 'W'); } };
+        return { frame(dt) { k += dt; if (k < 0.12 || !sim || err) return; k = 0; let s = 0, pos = 0; for (const [id, td] of rows) { const e = sim.el(id); if (!e) return; const P = sim.elP(e); s += P; if (P > 0) pos += P; td[0].textContent = fmtSI(sim.elV(e), 'V'); td[1].textContent = fmtSI(sim.elI(e), 'A'); td[2].textContent = fmtSI(P, 'W'); td[2].classList.toggle('neg', P < -1e-15); } $('tfoot', box).querySelectorAll('td')[2].textContent = fmtSI(Math.abs(s) < 1e-4 * pos ? 0 : s, 'W'); const q = sim.stats; $('.an-note', box).textContent = `計算の状態：収束${sim.nonlinear ? `（ニュートン法 ${q.it} 回）` : '（線形回路）'}${q.steps && q.hmin < Infinity ? `・時間の刻み ${fmtSI(h, 's')}（最小 ${fmtSI(q.hmin, 's')}）` : ''}${note ? '・精度の警告あり' : ''}`; } };
       },
     };
     function bindK(box, o, run) { $$('[data-k]', box).forEach(i => i.addEventListener('change', () => { const k = i.dataset.k; if (i.type === 'checkbox') o[k] = i.checked; else if (['f0', 'f1', 'a', 'b'].includes(k)) { const v = parseSI(i.value); if (!Number.isFinite(v) || (k[0] === 'f' && v <= 0)) { toast('数を確かめてください（例：100、4.7k、1M）'); return; } o[k] = v; if (k[0] === 'f' && o.f1 <= o.f0) { toast('周波数の範囲は、小さい方を左に入れてください'); return; } if (k[0] !== 'f' && o.b === o.a) { toast('範囲の両端を違う値にしてください'); return; } } else o[k] = i.value; run(); })); }

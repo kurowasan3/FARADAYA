@@ -91,7 +91,7 @@ export class LinePlot extends Canvas {
       g.restore(); this.text(p.label, L + 6, y0 + 13, '#dcebed'); this.geo.push({ y0, ph, py, p });
     });
     for (const v of xt) this.text(this.xPlain ? String(+v.toPrecision(4)).replace('-', '−') : fmtSI(v, this.xUnit), px(v), H - 7, '#9fb9bd', 'center');
-    for (const m of this.marks) { const q = Math.round(px(m.x)) + .5; g.strokeStyle = m.color || '#ff9b6b'; g.setLineDash([4, 4]); g.beginPath(); g.moveTo(q, 6); g.lineTo(q, H - B); g.stroke(); g.setLineDash([]); this.text(m.label, Math.min(q + 4, W - R - g.measureText(m.label).width), H - B - 6, m.color || '#ff9b6b'); }
+    for (const [i, m] of this.marks.entries()) { const q = Math.round(px(m.x)) + .5; g.strokeStyle = m.color || '#ff9b6b'; g.setLineDash([4, 4]); g.beginPath(); g.moveTo(q, 6); g.lineTo(q, H - B); g.stroke(); g.setLineDash([]); this.text(m.label, Math.min(q + 4, W - R - g.measureText(m.label).width), H - B - 6 - 14 * i, m.color || '#ff9b6b'); }
     if (this.cursor && this.cursor[0] > L) {
       const X = Math.min(W - R, this.cursor[0]); let i = 0, best = Infinity; x.forEach((v, j) => { const d = Math.abs(px(v) - X); if (d < best) { best = d; i = j; } });
       g.strokeStyle = '#86a7ad'; g.setLineDash([3, 3]); g.beginPath(); g.moveTo(px(x[i]), 6); g.lineTo(px(x[i]), H - B); g.stroke(); g.setLineDash([]);

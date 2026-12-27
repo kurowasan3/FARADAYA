@@ -28,7 +28,7 @@ export function analyzeNet(doc) {
     if (named.has(nm)) join(a, named.get(nm)); else named.set(nm, a);
   }
   const netOf = P.map((_, i) => find(i));
-  const dots = P.filter(p => p.deg + p.pins.length >= 3 && p.deg > 0).map(p => [p.x, p.y]);
+  const dots = P.filter(p => p.deg + p.pins.length >= 3).map(p => [p.x, p.y]);
   return { P, pins, edges, island, netOf, dots, at: (x, y) => pts.get(key(x, y)), gnd: named.has('\0gnd') ? find(named.get('\0gnd')) : null, named: new Map([...named].filter(([k]) => k.startsWith('n:')).map(([k, v]) => [k.slice(2), find(v)])) };
 }
 

@@ -1,5 +1,5 @@
 // 実験室の計算：回路エンジン・論理回路・半導体の式を、手で求めた理論値と比べる
-import { Circuit, linspace, logspace, spectrum, SimError } from '../js/lab/engine.js';
+import { Circuit, linspace, logspace, spectrum, SimError, bodeSummary } from '../js/lab/engine.js';
 import { buildAnalog, analyzeNet, wireFlow } from '../js/lab/net.js';
 import { Logic, truthTable, minimize, sopTeX, X } from '../js/lab/logic.js';
 import { LIB, docFrom, libById } from '../js/lab/library.js';
@@ -39,6 +39,31 @@ for (const e of LIB.filter(x => x.kind === 'a')) {
   for (const q of b.A.pins) if (!['GND', 'LB'].includes(q.c.t)) net[q.a] -= m.el(q.c.id).I[q.i]; const im = Math.max(...cur.map(Math.abs), 1e-12);
   b.A.P.forEach((p, i) => { if (!p.pins.some(q => ['GND', 'LB'].includes(q.c.t)) && b.A.edges.some(q => q.a === i || q.b === i) && !b.A.pins.some(q => ['GND', 'LB'].includes(q.c.t) && b.A.island[q.a] === b.A.island[i] && q.a === i)) ok(Math.abs(net[i]) < 1e-3 * im + 1e-9, `${e.id}：節点 ${p.x},${p.y} の電流の和 ${net[i]}`); });
 }
+// ---- 精度と、解けないときの知らせ（節点番号で直接組む。答えはすべて手計算の式）
+{ const V = (a, b, p) => ({ id: 'V', k: 'V', n: [a, b], p }), R = (id, a, b, r) => ({ id, k: 'R', n: [a, b], p: { r } }), C = (a, b, c, v0 = 0) => ({ id: 'C', k: 'C', n: [a, b], p: { c, v0 } }), L = (a, b, l) => ({ id: 'L', k: 'L', n: [a, b], p: { l } });
+  const I = (m, id) => m.elI(m.el(id)), fails = (f, re, msg) => { let e = null; try { f(); } catch (x) { e = x; } ok(e instanceof SimError && re.test(e.message), `${msg}：${e && e.message}`); };
+  let m = new Circuit([V(0, -1, { v: 5 }), R('R', 0, 1, 1e3), C(1, -1, 1e-6)], 2).start(); near(I(m, 'C'), 5e-3, 't = 0 の直後のコンデンサの電流'); near(m.els.reduce((a, e) => a + m.elP(e), 0) + 1, 1, 't = 0 の電力の合計が 0');
+  // 刻み（5 μs・1 μs）より速い 1 MHz の減衰振動。粗すぎるときは coarse で知らせる
+  const cc = 1 / (4 * Math.PI ** 2 * 1e6), rlc = () => new Circuit([L(0, -1, 1e-6), C(0, -1, cc, 1), R('R', 0, -1, 1e-5 / cc)], 1).start();
+  m = rlc(); run(m, 2e-5, 20); near(m.x[0], Math.exp(-1), '刻みより速い振動も正しく減衰する', 2e-2); ok(!m.coarse, '足りる刻みでは警告しない');
+  m = rlc(); run(m, 2e-3, 20); ok(m.coarse, '刻みが足りないときは coarse');
+  m = sim('relax').start(); run(m, 0.01, 2000); ok(!m.coarse, '切り替わりの瞬間だけの粗さでは警告しない');
+  // 三角波の角で台形則が振動しない：電流は ±4AfC
+  m = new Circuit([V(0, -1, { w: 'tri', a: 1, f: 1000 }), R('R', 0, 1, 1), C(1, -1, 1e-9)], 2).start(); { let e = 0; run(m, 2e-3, 194, (q) => { const ph = (q.t * 1000 + 0.25) % 0.5; if (q.t > 1e-4 && ph > 0.03 && ph < 0.47) e = Math.max(e, Math.abs(Math.abs(I(q, 'C')) - 4e-6)); }); ok(e < 4e-8, `三角波とコンデンサの電流のずれ ${e}`); }
+  // 細いパルス（デューティ比 1 %、1周期 100 歩）でも平均が合う
+  m = new Circuit([V(0, -1, { w: 'sq', a: 0.5, off: 0.5, f: 1000, d: 1 }), R('R', 0, 1, 1e3), C(1, -1, 1e-5)], 2).start(); run(m, 0.1, 1e4); { let s = 0; run(m, 1e-3, 100, q => { s += q.x[1] / 100; }); near(s, 0.01, 'PWM 1 % の平均', 1e-3); }
+  // 動作点から始めるときの電源は t = 0 の値
+  m = new Circuit([V(0, -1, { w: 'step', v: 5, t0: 1e-3 }), R('R', 0, 1, 1e3), C(1, -1, 1e-6)], 2).start(true); run(m, 9e-4, 90); near(m.x[1] + 1, 1, 'ステップの前は 0 V'); run(m, 1.1e-3, 110); near(m.x[1], 5 * (1 - 1 / Math.E), 'ステップの 1τ 後');
+  // 計算用の漏れにしか流れない電流：もっともらしい数を出さずに知らせる
+  const io = () => new Circuit([{ id: 'I1', k: 'I', n: [-1, 0], p: { v: 1e-3 } }, R('R', 0, 1, 1e3)], 2); fails(() => io().op(), /電流源（I1）/, '行き先のない電流源（動作点）'); fails(() => io().start(), /電流源（I1）/, '行き先のない電流源（過渡）');
+  // 電源を変圧器・コイルに直結：交流は解ける。直流の電圧がかかり続けるなら動作点はない
+  const tr = (v) => new Circuit([V(0, -1, { v }), { id: 'T', k: 'T', n: [0, -1, 1, -1], p: { l: 1, n: 2, kc: 0.999 } }, R('R', 1, -1, 1e6)], 2); near(tr(0).ac('V', [1000])[0].re[1], 0.4995, '変圧器の電圧比 k/n'); fails(() => tr(5).op(), /コイル/, 'コイルに直流電圧');
+  // 共振の山とノッチの谷：粗い周波数の並びからでも読める
+  const f0 = 1623.4, w = 2 * Math.PI * f0, l = 1e-3, c2 = 1 / (w * w * l), q = (out, Q) => { const x = new Circuit([V(0, -1, { v: 0 }), R('R', 0, 1, w * l / Q), L(1, 2, l), C(2, -1, c2)], 3), g = (r) => { const [a, b] = out; return Math.hypot(r.re[a] - (b < 0 ? 0 : r.re[b]), r.im[a] - (b < 0 ? 0 : r.im[b])); }, r = x.ac('V', logspace(10, 1e6, 241), g); return bodeSummary(r.map(z => z.f), r.map(z => 20 * Math.log10(g(z)))); };
+  let b = q([0, 1], 100); near(10 ** (b.top / 20), 1, '共振の山（Q = 100）'); near(b.f0, f0, '共振周波数', 1e-4); near(b.Q, 100, '帯域幅から求めた Q', 5e-3); ok(b.kind === 'pass', '帯域通過'); near(10 ** (q([2, -1], 100).top / 20), 100, 'コンデンサの電圧は Q 倍');
+  b = q([1, -1], 5); ok(b.kind === 'stop', 'ノッチは帯域阻止と判定'); near(b.f0, f0, 'ノッチの谷', 1e-3); near(b.Q, 5, 'ノッチの Q', 5e-3); }
+near(parseSI('500f') * 1e15, 500, '500f はフェムト'); near(parseSI('10F'), 10, '10F はファラド'); near(parseSI('2.2pf') * 1e12, 2.2, '2.2pf'); for (const v of [1e-15, 4.7e-13, 3.3e-12, 1e-6, 2.2e3]) near(parseSI(fmtSI(v, '', 4).replace(' ', '')) / v, 1, `値の欄の往復 ${v}`);
+{ const A = analyzeNet(docFrom('R1 R 2 0 0; R2 R 6 0 0; R3 R 4 2 1')); ok(A.dots.length === 1 && String(A.dots[0]) === '4,0', '端子が3つ集まる点に接続の印'); }
 // ---- 解けない回路は、わかる言葉で知らせる
 { const b = buildAnalog(docFrom('V1 V 0 2 1 v=5; V2 V 6 2 1 v=3; G1 GND 0 4 | 0 0 6 0; 0 4 6 4')); let m = ''; try { new Circuit(b.els, b.nn).start(); } catch (e) { m = e instanceof SimError ? e.message : 'x'; } ok(/電圧源/.test(m), '電圧源どうしの並列'); ok(/短絡/.test(buildAnalog(docFrom('V1 V 2 0 0 v=5; G1 GND 0 0 | 0 0 4 0')).warn.join()), '短絡の知らせ'); ok(/GND がない/.test(buildAnalog(docFrom('V1 V 2 0 0; R1 R 2 2 0 | 0 0 0 2; 4 0 4 2')).warn.join()), 'GND がないとき'); }
 { const A = analyzeNet(docFrom('R1 R 2 0 0; R2 R 2 4 0 | 0 0 4 4; 0 2 4 2')); ok(A.netOf[A.at(0, 2)] !== A.netOf[A.at(0, 0)], '交わるだけの配線はつながらない'); }

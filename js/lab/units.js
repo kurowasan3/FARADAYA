@@ -1,7 +1,9 @@
 // SI 接頭語つきの数の読み書き（4.7k・10u・2.2M・100n など）
 const PRE = { T: 1e12, G: 1e9, M: 1e6, k: 1e3, K: 1e3, '': 1, m: 1e-3, u: 1e-6, 'μ': 1e-6, 'µ': 1e-6, n: 1e-9, p: 1e-12, f: 1e-15 };
 export function parseSI(text) {
-  const s = String(text ?? '').normalize('NFKC').trim().replace(/[,\s]/g, '').replace(/(Ω|ohm|V|A|F|H|Hz|W|S|s|°)$/i, '');
+  // 単位を外す。数のすぐ後の小文字の f だけは、ファラドではなく接頭語フェムト（500f = 500 fF）
+  let s = String(text ?? '').normalize('NFKC').trim().replace(/[,\s]/g, '');
+  if (!/[\d.]f$/.test(s)) s = s.replace(/(Ω|ohm|V|A|F|H|Hz|W|S|s|°)$/i, '');
   const m = /^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)([TGMkKmuμµnpf]?)$/i.exec(s);
   if (!m) return NaN;
   const p = m[2] in PRE ? PRE[m[2]] : NaN;

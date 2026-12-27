@@ -4,7 +4,7 @@ import { parseSpec, checkField, parseBool } from '../js/answer.js';
 import { compile, freeVars } from '../js/parser.js';
 import { buildAnalog } from '../js/lab/net.js';
 import { docFrom } from '../js/lab/library.js';
-import { Circuit } from '../js/lab/engine.js';
+import { Circuit, linspace, spectrum } from '../js/lab/engine.js';
 let n = 0, bad = 0, unchecked = [];
 const ok = (c, m) => { n++; if (!c) { bad++; console.log('FAIL', m); } };
 const near = (a, b, t = 1e-3) => Math.abs(a - b) <= t * Math.abs(b) + 1e-9;
@@ -38,5 +38,22 @@ for (const p of await loadProblems()) {
   if (c.routh) { const stable = (K) => { let x = [1, 0, 0]; const h = 2e-3; let m1 = 0, m2 = 0; for (let i = 0; i < 100000; i++) { const f = (y) => [y[1], y[2], -3 * y[2] - 2 * y[1] - K * y[0]], a = f(x), b = f(x.map((v, j) => v + h / 2 * a[j])); x = x.map((v, j) => v + h * b[j]); if (i > 20000 && i < 30000) m1 = Math.max(m1, Math.abs(x[0])); if (i > 90000) m2 = Math.max(m2, Math.abs(x[0])); } return m2 < m1; }; for (const [K, v] of [[5.5, true], [6.5, false]]) { k++; ok(stable(K) === v && fields[0].cond.test({ K }) === v, `${p.id}：K=${K}`); } k++; ok(near(fields[1].value.fn({}), Math.sqrt(2)), p.id); }
   if (!k) unchecked.push(p.id);
 }
+// 図と答えの照合：上で図の回路を動かしていない問題（文字式だけの答え）も、図に値を入れて動かし、答えと比べる
+{ const P = new Map((await loadProblems()).map(p => [p.id, p])), seen = new Set();
+  const ans = (id, i, s) => parseSpec(buildBody(P.get(id)).in).parts.flatMap(x => x.fields)[i].value.fn(s);
+  const cir = (id, ...sub) => { seen.add(id); let s = P.get(id).cir; for (const [a, b] of sub) { if (!s.includes(a)) throw new Error(`${id}：図に ${a} がない`); s = s.replace(a, b); } const b = buildAnalog(docFrom(s)); return new Circuit(b.els, b.nn); };
+  const eq = (id, v, w, t = 3e-3) => ok(Math.abs(v - w) <= t * Math.abs(w), `${id}：図の回路 ${v}、答え ${w}`);
+  const go = (m, T, N, f) => { m.start(); for (let i = 0; i < N; i++) { m.step(T / N); f(m, i); } return m; };
+  { const val = { V: 9, R_1: 1000, R_2: 2000, R1: 1000, R2: 2000 }, c = (x) => cir('DC-004', ['V1 V 0 2 1', 'V1 V 0 2 1 v=9'], ['R2 R 7 2 1', `R2 R 7 2 1 r=2k; RL R 10 2 1 r=${x}`]), a = c(1e9), R0 = ans('DC-004', 1, val), b = c(R0); a.op(); b.op(); b.updateCur(); eq('DC-004', a.elV(a.el('RL')), ans('DC-004', 0, val)); eq('DC-004', b.elP(b.el('RL')), ans('DC-004', 2, val)); eq('DC-004', b.elV(b.el('RL')) * 2, ans('DC-004', 0, val)); }
+  { const val = { V: 5, L: 1e-2, C: 1e-6 }; let i = 0, v = 0; go(cir('TR-006', ['r=40', 'r=1m']), 1e-3, 4000, m => { i = Math.max(i, m.elI(m.el('L1'))); v = Math.max(v, m.elV(m.el('C1'))); }); eq('TR-006', i, ans('TR-006', 1, val)); eq('TR-006', v, ans('TR-006', 2, val));
+    const over = (k) => { let x = 0; go(cir('TR-006', ['r=40', `r=${k * ans('TR-006', 0, val)}`]), 3e-3, 6000, m => { x = Math.max(x, m.elV(m.el('C1'))); }); return x > 5.0005; }; ok(over(0.8) && !over(1.02), 'TR-006：臨界減衰の境目'); }
+  { let a = 0, b = 0; const N = 4000; go(cir('DI-003', ['D1 D 3 0 0', 'D1 D 3 0 0 vf=0.1'], ['a=10', 'a=100']), 0.02, N, m => { const v = m.elV(m.el('R1')); a += v / N; b += v * v / N; }); eq('DI-003', a, ans('DI-003', 0, { V_m: 100 }), 1e-2);   /* 許容差はダイオードの電圧降下の分 */ eq('DI-003', Math.sqrt(b), ans('DI-003', 1, { V_m: 100 }), 1e-2); }
+  { let a = 0, c = 0; const N = 4000; go(cir('DI-005', ['vf=0.2', 'vf=0.1'], ['a=10', 'a=100'], ['v=5', 'v=50']), 0.02, N, m => { a += m.v(m.el('R1').n[1]) / N; c += (m.elI(m.el('D1')) > 1e-4) / N; }); eq('DI-005', c, ans('DI-005', 0, {}), 1e-2); eq('DI-005', a, ans('DI-005', 1, { V: 100 }), 2e-2); }
+  { const at = (v, r) => { const m = cir('DI-006', ['v=10', `v=${v}`], ['r=1k', `r=${r}`]); m.op(); m.updateCur(); return m; }, R = ans('DI-006', 0, {}), a = at(10, R * 1.3), b = at(10, R * 0.8), c = at(15, 1e9); eq('DI-006', a.elV(a.el('R2')), 5, 2e-2); eq('DI-006', b.elV(b.el('R2')), 10 * 200 / 450, 2e-2); eq('DI-006', c.elP(c.el('Z1')) * 1e3, ans('DI-006', 1, {}), 2e-2); }
+  { const val = { V_s: 12, R_1: 5, R_2: 10, R1: 5, R2: 10 }, m = cir('OP-006'), x = linspace(-10, 10, 2001), r = m.sweep('V1', [...x, ...[...x].reverse()], q => q.v(q.el('U1').n[2])), sw = [...x, ...[...x].reverse()].filter((_, i) => i && r[i] * r[i - 1] < 0); ok(sw.length === 2, 'OP-006：切り替わりが2回'); eq('OP-006', sw[0], ans('OP-006', 0, val), 5e-3); eq('OP-006', sw[0] - sw[1], ans('OP-006', 1, val), 5e-3);
+    const n = cir('OP-006', ['r=5k', `r=${ans('OP-006', 2, {}) * 1e3}`]), q = n.sweep('V1', [...x, ...[...x].reverse()], z => z.v(z.el('U1').n[2])), s2 = [...x, ...[...x].reverse()].filter((_, i) => i && q[i] * q[i - 1] < 0); ok(Math.abs(s2[0] - s2[1] - 2) < 0.03, `OP-006：幅 ${s2[0] - s2[1]}`); }
+  { const y = []; go(cir('SC-007'), 8e-3, 4096, m => y.push(m.elV(m.el('V1')))); const sp = spectrum(y, 8e-3 / 4096), A = (f) => sp.reduce((a, b) => (Math.abs(b.f - f) < Math.abs(a.f - f) ? b : a)).a; eq('SC-007', A(1000), ans('SC-007', 0, { A: 1 }), 1e-2); eq('SC-007', A(3000) / A(1000), ans('SC-007', 1, {}), 1e-2); }
+  // これから図つきの問題を足したときも、図を動かす照合を必ず付ける
+  for (const p of P.values()) if (p.cir) ok(seen.has(p.id) || ['op', 'swap', 'tran', 'max', 'ac', 'bool'].some(k => p.chk?.[k]), `${p.id}：図の回路を動かす照合がない`); }
 if (unchecked.length) { bad++; console.log('別の方法で確かめていない問題：', unchecked.join(' ')); }
 console.log(`${n - bad} / ${n} 件の照合が一致`); process.exit(bad ? 1 : 0);

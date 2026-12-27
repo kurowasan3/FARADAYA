@@ -2,7 +2,8 @@
 //   未知数 x：節点電圧（GND を除く）＋枝電流（電圧源・コイル・変圧器・オペアンプの出力など）
 //   解く式：  F(x, t) + B x' = 0    F は抵抗・電源・非線形素子、B はコンデンサ・コイルなど時間微分にかかる係数
 //   直流動作点：B を無視してニュートン法（収束しないときは gmin・電源を段階的に変える）
-//   過渡解析  ：台形則。スイッチ・方形波の角・ダイオードの切り替わりの直後だけ後退オイラー法（数値振動を防ぐ）
+//   過渡解析  ：台形則。スイッチ・波形の角・ダイオードの切り替わりの直後だけ後退オイラー法（数値振動を防ぐ）
+//               1歩ごとに打ち切り誤差を見積もり、大きければ刻みを細かくする（step。限度は h/64）
 //   交流解析  ：動作点で線形化した G に対して (G + jωB) x = b を解く
 export const VT = 0.025852;   // 熱電圧 kT/q（300 K）
 const GMIN = 1e-12;
@@ -69,15 +70,17 @@ export function waveAt(p, t) {
   return 0;
 }
 const frac = (x) => x - Math.floor(x);
-// t0 < 角 <= t1 に波形の跳びがあるか
+// t0 < 角 <= t1 に波形の跳び・折れ曲がり（三角波の山と谷）があるか
 function hasEdge(p, t0, t1) {
   const f = p.f ?? 0;
   if (p.w === 'sq') { const d = (p.d ?? 50) / 100, g = (s) => Math.floor(f * t1 + 1e-9 - s) !== Math.floor(f * t0 + 1e-9 - s); return g(0) || g(d); }
   if (p.w === 'saw') return Math.floor(f * t1 + 0.5) !== Math.floor(f * t0 + 0.5);
+  if (p.w === 'tri') return Math.floor(2 * f * t1 + 0.5) !== Math.floor(2 * f * t0 + 0.5);
   if (p.w === 'step') return t0 < (p.t0 ?? 0) && t1 >= (p.t0 ?? 0);
   return false;
 }
 // 直流動作点・交流解析の動作点に使う値（交流成分は 0）
+const ampOf = (p) => (p.w === 'dc' || !p.w || p.w === 'step' ? Math.abs(p.v ?? 0) : Math.abs(p.a ?? 0) + Math.abs(p.off ?? 0));
 const dcOf = (p) => (p.w === 'dc' || !p.w ? p.v ?? 0 : p.w === 'step' ? p.v ?? 0 : p.off ?? 0);
 
 // ---------------------------------------------------------------- 指数関数（大きくなりすぎないよう 1 次で延長）
@@ -118,7 +121,7 @@ export const KINDS = {
   R: { stamp(s, el) { s.g(el.n[0], el.n[1], 1 / Math.max(el.p.r, 1e-6)); }, cur: (el, x) => { const i = two(el, x) / Math.max(el.p.r, 1e-6); return [i, -i]; } },
   C: { dyn(s, el) { s.c(el.n[0], el.n[1], el.p.c); }, init: (s, el) => s.q0(el.n, el.p.c * (el.p.v0 || 0)), stamp() {}, dynCur: true },
   L: { br: 1, dyn(s, el) { s.B(el.b[0], el.b[0], -el.p.l); }, init: (s, el) => { s.Q[el.b[0]] -= el.p.l * (el.p.i0 || 0); },
-    stamp(s, el) { s.branch(el.n[0], el.n[1], el.b[0]); }, cur: (el, x) => [x[el.b[0]], -x[el.b[0]]] },
+    stamp(s, el) { s.branch(el.n[0], el.n[1], el.b[0]); if (s.rl) s.J(el.b[0], el.b[0], -s.rl); }, cur: (el, x) => [x[el.b[0]], -x[el.b[0]]] },
   V: { br: 1, src: true, stamp(s, el) { s.branch(el.n[0], el.n[1], el.b[0]); s.r[el.b[0]] += s.srcVal(el); }, cur: (el, x) => [x[el.b[0]], -x[el.b[0]]] },
   I: { src: true, stamp(s, el) { const i = s.srcVal(el); s.i(el.n[0], el.n[1], i); el.iv = i; }, cur: (el) => [el.iv || 0, -(el.iv || 0)] },
   AM: { br: 1, stamp(s, el) { s.branch(el.n[0], el.n[1], el.b[0]); }, cur: (el, x) => [x[el.b[0]], -x[el.b[0]]] },
@@ -196,7 +199,7 @@ export const KINDS = {
     }, on: (el) => el.st.reg, cur: (el, x) => [0, 0, x[el.b[0]]] },
   // 変圧器：L1・巻数比 n = N1/N2・結合係数 k。端子：1a, 1b, 2a, 2b
   T: { br: 2, dyn(s, el) { const l1 = el.p.l, l2 = l1 / (el.p.n * el.p.n), M = (el.p.kc ?? 0.999) * Math.sqrt(l1 * l2), [a, b] = el.b; s.B(a, a, -l1); s.B(a, b, -M); s.B(b, a, -M); s.B(b, b, -l2); },
-    stamp(s, el) { s.branch(el.n[0], el.n[1], el.b[0]); s.branch(el.n[2], el.n[3], el.b[1]); }, cur: (el, x) => [x[el.b[0]], -x[el.b[0]], x[el.b[1]], -x[el.b[1]]] },
+    stamp(s, el) { s.branch(el.n[0], el.n[1], el.b[0]); s.branch(el.n[2], el.n[3], el.b[1]); if (s.rl) for (const k of el.b) s.J(k, k, -s.rl); }, cur: (el, x) => [x[el.b[0]], -x[el.b[0]], x[el.b[1]], -x[el.b[1]]] },
   // 電圧制御電圧源・電圧制御電流源。端子：制御＋, 制御−, 出力＋, 出力−
   E: { br: 1, stamp(s, el) { const [a, b, c, d] = el.n, k = el.b[0]; s.branch(c, d, k); s.J(k, a, -el.p.g); s.J(k, b, el.p.g); }, cur: (el, x) => [0, 0, x[el.b[0]], -x[el.b[0]]] },
   G: { stamp(s, el) { const [a, b, c, d] = el.n, g = el.p.g; s.j(c, a, g); s.j(c, b, -g); s.j(d, a, -g); s.j(d, b, g); }, cur: (el, x) => { const i = el.p.g * (volt(x, el.n[0]) - volt(x, el.n[1])); return [0, 0, i, -i]; } },
@@ -204,6 +207,9 @@ export const KINDS = {
 function potR(p) { const k = Math.min(0.999, Math.max(0.001, p.k ?? 0.5)); return [p.r * k, p.r * (1 - k)]; }
 
 export class SimError extends Error {}
+const RL = 1e-6;            // 直流でコイルと電圧源（またはコイルどうし）が輪になるときだけ使う、コイルの仮の抵抗 [Ω]
+const TOL = 1e-4;           // 過渡解析の1歩あたりの打ち切り誤差の目安（電荷・磁束の最大値に対する比）
+const DIVMAX = 64;          // 1歩をいくつまで細かくするか
 
 export class Circuit {
   // els: [{ id, k: KINDS のキー, n: [節点…（-1 が GND）], p: {…} }]、nn: 節点の数（GND を除く）
@@ -214,8 +220,13 @@ export class Circuit {
     this.N = N; this.M = new Float64Array(N * N); this.Bm = new Float64Array(N * N);
     this.r = new Float64Array(N); this.Q = new Float64Array(N); this.z = new Float64Array(N);
     this.x = new Float64Array(N); this.t = 0; this.nonlinear = this.els.some(e => e.K.nl);
-    this.srcScale = 1; this.acMode = false; this.be = 2; this.over = null;
+    this.srcScale = 1; this.acMode = false; this.be = 2; this.over = null; this.rl = 0;
+    this.iSrc = this.els.filter(e => e.k === 'I'); this.resetStats();
   }
+  // 計算の記録：steps 採用した歩数、rough 刻みの限度でも誤差が目安を超えた歩数（tr はその時間の合計、tt は全体の時間）、hmin いちばん細かい刻み、it 直前のニュートン法の反復回数
+  resetStats() { this.stats = { steps: 0, rough: 0, tr: 0, tt: 0, hmin: Infinity, it: 0 }; this.hi = 0; this.zn = 0; this.peak = new Float64Array(this.N); }
+  // 刻みが粗くて波形を信用できないとき true（切り替わりの瞬間だけの粗さは数えない）
+  get coarse() { const s = this.stats; return s.rough > 20 && s.tr > 0.05 * s.tt; }
   // ---- 係数を足す関数（素子から呼ぶ）
   J(i, j, v) { if (i >= 0 && j >= 0) this.M[i * this.N + j] += v; }
   j(i, j, v) { this.J(i, j, v); }
@@ -228,7 +239,7 @@ export class Circuit {
   q0(n, q) { if (n[0] >= 0) this.Q[n[0]] += q; if (n[1] >= 0) this.Q[n[1]] -= q; }
   srcVal(el) {
     if (this.over && this.over.id === el.id) return this.over.v * this.srcScale;
-    return (this.mode === 'dc' ? dcOf(el.p) : waveAt(el.p, this.tn)) * this.srcScale;
+    return (this.mode === 'dc' && !this.at0 ? dcOf(el.p) : waveAt(el.p, this.tn)) * this.srcScale;
   }
   buildB() { this.Bm.fill(0); for (const el of this.els) if (el.K.dyn) el.K.dyn(this, el); this.needB = false; }
   mulB(x, out) { const N = this.N; for (let i = 0; i < N; i++) { let s = 0; for (let j = 0; j < N; j++) { const b = this.Bm[i * N + j]; if (b) s += b * x[j]; } out[i] = s; } return out; }
@@ -257,7 +268,7 @@ export class Circuit {
         if (Math.abs(b[i] - x[i]) > tol) ok = false;
       }
       x.set(b);
-      if (!this.nonlinear || (ok && it > 0)) { for (const el of this.els) if (el.K.nl && el.K !== KINDS.OA) { /* 電流を最終の電圧に合わせる */ this.M.fill(0); this.r.fill(0); el.K.stamp(this, el, x); } return x; }
+      if (!this.nonlinear || (ok && it > 0)) { this.stats.it = it + 1; for (const el of this.els) if (el.K.nl && el.K !== KINDS.OA) { /* 電流を最終の電圧に合わせる */ this.M.fill(0); this.r.fill(0); el.K.stamp(this, el, x); } return x; }
     }
     return null;
   }
@@ -278,23 +289,37 @@ export class Circuit {
       for (let s = 0.02; s <= 1.0001; s += 0.02) { this.srcScale = Math.min(1, s); const y = this.newton(x, 0, 0, null, GMIN, 200); if (!y) { this.srcScale = 1; return null; } x = y; }
       this.srcScale = 1; return x;
     };
-    const x = tryAll();
+    this.rl = 0; let x = tryAll();
+    if (!x) {   // コイルと電圧源の輪・コイルだけの輪：電流が決まらない。ごく小さい抵抗を入れて解き、そこに電圧がかからなければ採用する
+      this.rl = RL; this.resetNL(); x = tryAll(); this.rl = 0;
+      if (x && this.els.some(el => (el.k === 'L' || el.k === 'T') && el.b.some(k => Math.abs(x[k]) * RL > 1e-3))) throw new SimError('コイル（変圧器）に直流の電圧がかかり続けるので、直流動作点がありません（電流が限りなく増えます）。直列に抵抗を入れてください。');
+    }
     if (!x) throw new SimError('直流動作点を求められません。電圧源どうしの直結や、電流源の行き先がない所がないか確かめてください。');
-    this.x = x; return x;
+    this.checkLeak(x); this.x = x; return x;
+  }
+  // 電流源の電流が流れる道がないと、計算用の漏れ（GMIN）だけに流れて、ありえない高電圧になる。その値は見せない
+  checkLeak(x) {
+    if (!this.iSrc.length) return;
+    let v = 0; for (let i = 0; i < this.nn; i++) v = Math.max(v, Math.abs(x[i]));
+    const I = Math.max(...this.iSrc.map(e => (this.over && this.over.id === e.id ? Math.abs(this.over.v) : ampOf(e.p))));
+    if (v > 1e4 && v * GMIN > 1e-2 * I && I > 0) throw new SimError(`電流源（${this.iSrc.map(e => e.id).join('、')}）の電流が流れる道がありません。電流源の両端を、抵抗などでつないでください。`);
   }
   resetNL() { for (const el of this.els) if (el.K.make) el.K.make(el); }
 
-  // 過渡解析を始める。fromOP：直流動作点から／そうでなければ素子の初期値（既定は 0）から
+  // 過渡解析を始める。fromOP：直流動作点（電源は t = 0 の値）から／そうでなければ素子の初期値（既定は 0）から
   start(fromOP = false) {
-    this.t = 0; this.resetNL(); this.be = 2; this.z.fill(0); this.Q.fill(0);
-    if (fromOP) { this.op(); this.mode = 'tran'; this.mulB(this.x, this.Q); this.updateCur(0); return this; }
+    this.t = 0; this.resetNL(); this.be = 2; this.z.fill(0); this.Q.fill(0); this.resetStats();
+    for (const el of this.els) el.ic = 0;
+    if (fromOP) { this.at0 = true; try { this.op(); } finally { this.at0 = false; } this.mode = 'tran'; this.mulB(this.x, this.Q); this.updateCur(0); return this; }
     for (const el of this.els) if (el.K.init) el.K.init(this, el);
     this.x.fill(0); this.mode = 'tran'; this.tn = 0; this.buildB();
-    for (const el of this.els) el.ic = 0;
     // ごく短い後退オイラー1回で、初期値に合う節点電圧を求める
-    const x = this.advance(1e-12, true, 0) || this.advance(1e-10, true, 0) || this.advance(1e-8, true, 0);
+    let h0 = 1e-12, x = null; for (; h0 < 2e-8 && !x; h0 *= 100) x = this.advance(h0, true, 0);
     if (!x) throw new SimError('初期状態を求められません。電圧源どうしの直結や、電圧源とコンデンサだけの閉路がないか確かめてください。');
-    this.x = x; this.mulB(x, this.Q); this.t = 0; this.z.fill(0); this.be = 2; this.updateCur(0);
+    h0 /= 100; this.x = x; this.mulB(x, this.Q);
+    // つじつまの合った電荷からもう1回進めて、t = 0 の直後に流れている電流（コンデンサの電流も）を求める
+    const y = this.advance(h0, true, 0); if (y) this.commit(y, h0, true, 0);
+    this.checkLeak(this.x); this.t = 0; this.z.fill(0); this.be = 2; this.updateCur(0);
     return this;
   }
   // 時刻 tn の解を求める（状態は変えない）
@@ -320,34 +345,54 @@ export class Circuit {
     this.Q = q; this.x = x; this.t = tn;
   }
   updateCur() { for (const el of this.els) if (!el.K.dynCur) el.I = el.K.cur(el, this.x); else el.I = [el.ic || 0, -(el.ic || 0)]; }
-  // h だけ進める（収束しないときは自動で細かく分ける）
-  step(h, depth = 0) {
-    const t1 = this.t + h;
-    const edgeIn = (a, b) => this.els.some(el => el.K.src && hasEdge(el.p, a, b));
-    let edge = edgeIn(this.t, t1);
-    if (edge && !depth) {   // 波形の跳び：その直前まで進め、ごく短い1歩で跳びをまたいでから、残りを進める
-      let a = this.t, b = t1; for (let k = 0; k < 14; k++) { const m = (a + b) / 2; if (edgeIn(a, m)) b = m; else a = m; }
-      if (a - this.t > h * 1e-3) this.step(a - this.t, 1);
-      this.step(b - this.t, 1); this.be = 2;
-      if (t1 - this.t > h * 1e-3) { this.step((t1 - this.t) / 8, 1); this.step(t1 - this.t, 1); }
-      this.updateCur(); return;
+  // この1歩の打ち切り誤差 ÷ 目安（1 より大きければ粗い）。dQ/dt の変化のしかたから見積もる
+  errRatio(x, h, be) {
+    const N = this.N, q = this.mulB(x, new Float64Array(N)), kB = be ? 1 / h : 2 / h; let r = 0;
+    const skip = new Set(); for (const el of this.els) if (el.K === KINDS.OA && el.st.reg) skip.add(el.b[0]);
+    for (let i = 0; i < N; i++) {
+      this.peak[i] = Math.max(this.peak[i], Math.abs(q[i]), Math.abs(this.Q[i]), 1e-3 * Math.abs(this.Bm[i * N + i]));
+      if (!this.peak[i] || skip.has(i)) continue;
+      const z = kB * (q[i] - this.Q[i]) - (be ? 0 : this.z[i]), d1 = (z - this.z[i]) / h;
+      const e = be ? h * h / 2 * Math.abs(d1) / 10 : h ** 3 / 6 * Math.abs(d1 - (this.z[i] - this.zp[i]) / this.hp) / (h + this.hp);   // 後退オイラーは跳びの直後の2歩だけなので、目安を10倍ゆるめる
+      r = Math.max(r, e / (TOL * this.peak[i]));
     }
-    const be = edge || this.be > 0;
-    const save = this.els.map(e => (e.st ? { ...e.st } : null));
-    const before = this.els.map(e => (e.K.on ? e.K.on(e) : 0));
-    const x = this.advance(h, be, t1);
-    if (!x) {
-      this.els.forEach((e, i) => { if (save[i]) e.st = save[i]; });
-      if (depth > 7) throw new SimError(`t = ${this.t.toExponential(3)} s で計算が収束しません。部品の値や接続を見直してください。`);
-      for (let k = 0; k < 4; k++) this.step(h / 4, depth + 1);
-      return;
-    }
-    this.commit(x, h, be, t1);
-    const flip = this.els.some((e, i) => e.K.on && e.K.on(e) !== before[i]);
-    this.be = edge || flip ? 2 : Math.max(0, this.be - 1);
-    if (!depth) this.updateCur();
+    return r;
   }
-  touch() { this.be = 2; }   // 値を変えた・スイッチを動かした
+  // h だけ進める。中では、波形の角をまたぐ所・誤差が大きい所・収束しない所で自動的に刻みを細かくする
+  step(h) {
+    const t1 = this.t + h, hmin = h / DIVMAX, eps = h * 1e-9;
+    const edgeIn = (a, b) => this.els.some(el => el.K.src && hasEdge(el.p, a, b));
+    let hi = Math.min(this.hi || hmin, h), fails = 0;
+    while (t1 - this.t > eps) {
+      let d = t1 - this.t <= hi * 1.001 ? t1 - this.t : hi, cross = false;
+      if (edgeIn(this.t, this.t + d)) {   // 角：その直前まで進め、ごく短い1歩でまたぐ
+        let a = this.t, b = this.t + d; for (let k = 0; k < 14; k++) { const m = (a + b) / 2; if (edgeIn(a, m)) b = m; else a = m; }
+        if (a - this.t > h * 1e-4) d = a - this.t; else { d = b - this.t; cross = true; }
+      }
+      const tn = t1 - this.t - d <= eps ? t1 : this.t + d, be = cross || this.be > 0;
+      const save = this.els.map(e => (e.st ? { ...e.st } : null)), undo = () => this.els.forEach((e, i) => { if (save[i]) e.st = save[i]; });
+      const before = this.els.map(e => (e.K.on ? e.K.on(e) : 0));
+      const x = this.advance(d, be, tn);
+      if (!x) {
+        undo(); if (++fails > 12) throw new SimError(`t = ${this.t.toExponential(3)} s で計算が収束しません。部品の値や接続を見直してください。`);
+        hi = d / 4; continue;
+      }
+      // 前の歩の dQ/dt があるときだけ誤差を見積もれる（後退オイラーは1つ、台形則は2つ）
+      let r = 0;
+      if (!cross && this.zn >= (be ? 1 : 2)) {
+        r = this.errRatio(x, d, be);
+        if (r > 1) { if (d > hmin * 1.01) { undo(); hi = Math.max(hmin, d * Math.max(0.15, 0.85 * r ** (be ? -1 / 2 : -1 / 3))); continue; } this.stats.rough++; this.stats.tr += d; }
+      }
+      const z0 = Float64Array.from(this.z);
+      this.commit(x, d, be, tn); this.zp = z0; this.hp = d; fails = 0;
+      this.stats.steps++; this.stats.tt += d; if (!cross) this.stats.hmin = Math.min(this.stats.hmin, d);
+      const flip = this.els.some((e, i) => e.K.on && e.K.on(e) !== before[i]);
+      if (cross || flip) { this.be = 2; this.zn = 0; hi = Math.min(Math.max(hi, hmin), hmin); }
+      else { this.be = Math.max(0, this.be - 1); this.zn++; if (d >= hi * 0.999 || r > 0.5) hi = Math.min(h, Math.max(hmin, d * (r > 1e-3 ? Math.min(2, Math.max(0.5, 0.85 * r ** (be ? -1 / 2 : -1 / 3))) : 2))); }
+    }
+    this.hi = hi; this.checkLeak(this.x); this.updateCur();
+  }
+  touch() { this.be = 2; this.resetStats(); }   // 値を変えた・スイッチを動かした
   // ---- 読み取り
   v(n) { return n < 0 ? 0 : this.x[n]; }
   el(id) { return this.byId.get(id); }
@@ -357,7 +402,8 @@ export class Circuit {
   elP(el) { let p = 0; (el.I || []).forEach((i, k) => { p += i * this.v(el.n[k]); }); return p; }
 
   // 交流解析：電源 srcId に 1（位相 0）を入れたときの、各周波数での全未知数 [{ f, re, im }]
-  ac(srcId, freqs) {
+  //   mag(r) を渡すと、その大きさが急に変わる所（共振の山・ノッチの谷・−3 dB の点）の周波数を自動で足す
+  ac(srcId, freqs, mag = null) {
     this.resetNL(); this.op();
     const N = this.N, el0 = this.byId.get(srcId);
     if (!el0 || !el0.K.src) throw new SimError('交流解析の入力にする電源を選んでください。');
@@ -367,13 +413,24 @@ export class Circuit {
     this.buildB();
     const G = Float64Array.from(this.M), br0 = new Float64Array(N);
     if (el0.k === 'V') br0[el0.b[0]] = 1; else { if (el0.n[0] >= 0) br0[el0.n[0]] -= 1; if (el0.n[1] >= 0) br0[el0.n[1]] += 1; }
-    const out = [];
-    for (const f of freqs) {
+    const at = (f) => {
       const w = 2 * Math.PI * f, Ar = Float64Array.from(G), Ai = new Float64Array(N * N);
       for (let k = 0; k < N * N; k++) if (this.Bm[k]) Ai[k] = w * this.Bm[k];
       const re = Float64Array.from(br0), im = new Float64Array(N);
       if (!solveComplex(Ar, Ai, re, im, N)) throw new SimError(`f = ${f} Hz で交流解析の式を解けません。`);
-      out.push({ f, re, im });
+      return { f, re, im };
+    };
+    let out = freqs.map(at); if (!mag) return out;
+    const dB = (r) => 20 * Math.log10(mag(r) || 1e-30); out.forEach(r => { r.dB = dB(r); });
+    for (let pass = 0; pass < 24 && out.length < 1500; pass++) {
+      const ext = (i) => i > 0 && i < out.length - 1 && (out[i].dB - out[i - 1].dB) * (out[i + 1].dB - out[i].dB) <= 0 && Math.max(Math.abs(out[i].dB - out[i - 1].dB), Math.abs(out[i + 1].dB - out[i].dB)) > 2e-3;
+      const lv = Math.max(...out.map(r => r.dB)) - 10 * Math.log10(2), nx = [out[0]]; let add = 0;   // −3 dB をまたぐ所は 0.05 % まで
+      for (let i = 1; i < out.length; i++) {
+        const a = out[i - 1], b = out[i];
+        if (b.f / a.f > 1 + 1e-7 && (ext(i - 1) || ext(i) || Math.abs(a.dB - b.dB) > 3 || ((a.dB < lv) !== (b.dB < lv) && b.f / a.f > 1.0005))) { const r = at(Math.sqrt(a.f * b.f)); r.dB = dB(r); nx.push(r); add++; }
+        nx.push(b);
+      }
+      out = nx; if (!add) break;
     }
     return out;
   }
@@ -392,6 +449,17 @@ export class Circuit {
 }
 export const logspace = (a, b, n) => Array.from({ length: n }, (_, i) => a * (b / a) ** (i / (n - 1)));
 export const linspace = (a, b, n) => Array.from({ length: n }, (_, i) => a + (b - a) * i / (n - 1));
+
+// 利得 [dB] の曲線から、最大・−3 dB の周波数・帯域を読み取る
+//   kind：'pass' 山をはさんで2つ（帯域通過）、'stop' 谷をはさんで2つ（帯域阻止。f0 は谷の周波数）、'' それ以外
+export function bodeSummary(f, dB) {
+  let k = 0, m = 0; dB.forEach((v, i) => { if (v > dB[k]) k = i; if (v < dB[m]) m = i; });
+  const top = dB[k], lv = top - 10 * Math.log10(2), cut = [];
+  for (let i = 1; i < f.length; i++) if ((dB[i - 1] < lv) !== (dB[i] < lv)) cut.push(f[i - 1] * (f[i] / f[i - 1]) ** ((lv - dB[i - 1]) / (dB[i] - dB[i - 1])));
+  const o = { top, f: f[k], cut, kind: '' };
+  if (cut.length === 2) { const inn = (x) => x > cut[0] && x < cut[1]; o.kind = inn(f[k]) ? 'pass' : inn(f[m]) ? 'stop' : ''; if (o.kind) { o.f0 = o.kind === 'pass' ? f[k] : f[m]; o.bw = cut[1] - cut[0]; o.Q = o.f0 / o.bw; } }
+  return o;
+}
 
 // 実数列のスペクトル（振幅）。長さは 2 のべき乗に切り、ハン窓をかける
 export function spectrum(y, dt) {
