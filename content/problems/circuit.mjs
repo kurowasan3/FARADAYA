@@ -10,7 +10,7 @@ export default [
     s: [T`直列なので合成抵抗は $1+2=3\ \mathrm{k\Omega}$．$I=\dfrac{12\ \mathrm V}{3\ \mathrm{k\Omega}}=\boldsymbol{4}\ \mathrm{mA}$．`, T`$V_2=R_2I=2\ \mathrm{k\Omega}\times4\ \mathrm{mA}=\boldsymbol{8}\ \mathrm V$．分圧の式 $V_2=\dfrac{R_2}{R_1+R_2}V$ でも同じ．`, T`$P_2=V_2I=8\times4=\boldsymbol{32}\ \mathrm{mW}$．$\mathrm V\times\mathrm{mA}=\mathrm{mW}$ と単位をまとめて扱うと速い．`],
     k: T`直列の抵抗には同じ電流が流れ，電圧は抵抗の比に分かれる．`, cir: DIV, sim: { win: 1e-3, ch: ['V:R2'], tab: 'op' }, chk: { op: [['I:R1', 4e-3], ['V:R2', 8], ['P:R2', 0.032]] } },
   { id: 'DC-002', lv: 0, t: 5, v: 3, th: '直並列回路と分流', tg: ['合成抵抗', '分流'], m: ['divider'],
-    q: T`図の回路で，$V=10\ \mathrm V$，$R_1=6\ \Omega$，$R_2=6\ \Omega$，$R_3=12\ \Omega$ とする．`, qs: [T`電源から見た合成抵抗`, T`$R_3$ を流れる電流 $I_3$（分数でよい）`],
+    q: T`図の回路で，$V=10\ \mathrm V$，$R_1=6\ \Omega$，$R_2=6\ \Omega$，$R_3=12\ \Omega$ とする．`, qs: [T`電源から見た合成抵抗`, T`$R_3$ を流れる電流 $I_3$（割り切れないときは分数で）`],
     a: [['$R$〔Ω〕', '10', ['24', '8', '18']], ['$I_3$〔A〕', '1/3', ['2/3', '1', '5/6']]],
     s: [T`$R_2\parallel R_3=\dfrac{6\cdot12}{6+12}=4\ \Omega$．これと $R_1$ が直列で $6+4=\boldsymbol{10}\ \Omega$．`, T`全電流は $10/10=1\ \mathrm A$．分流では抵抗の小さい方に多く流れ，$I_3=\dfrac{R_2}{R_2+R_3}\times1=\dfrac{6}{18}=\boldsymbol{\dfrac13}\ \mathrm A$．`],
     k: T`分流は「相手の抵抗」が分子にくる：$I_3=\dfrac{R_2}{R_2+R_3}I$．`, cir: 'V1 V 0 2 1 v=10; R1 R 3 0 0 r=6; R2 R 7 2 1 r=6; R3 R 12 2 1 r=12; G1 GND 3 4 | 0 0 1 0; 5 0 12 0; 0 4 12 4', sim: { win: 1e-3, ch: ['I:R3'], tab: 'op' }, chk: { op: [['I:V1', -1], ['I:R3', 1 / 3]] } },
