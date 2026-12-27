@@ -1,5 +1,5 @@
 // 実験室の計算：回路エンジン・論理回路・半導体の式を、手で求めた理論値と比べる
-import { Circuit, linspace, logspace, spectrum, SimError, bodeSummary } from '../js/lab/engine.js';
+import { Circuit, linspace, logspace, spectrum, scopeSpectrum, SimError, bodeSummary } from '../js/lab/engine.js';
 import { buildAnalog, analyzeNet, wireFlow } from '../js/lab/net.js';
 import { Logic, truthTable, minimize, sopTeX, X } from '../js/lab/logic.js';
 import { LIB, docFrom, libById } from '../js/lab/library.js';
@@ -64,6 +64,15 @@ for (const e of LIB.filter(x => x.kind === 'a')) {
   b = q([1, -1], 5); ok(b.kind === 'stop', 'ノッチは帯域阻止と判定'); near(b.f0, f0, 'ノッチの谷', 1e-3); near(b.Q, 5, 'ノッチの Q', 5e-3); }
 near(parseSI('500f') * 1e15, 500, '500f はフェムト'); near(parseSI('10F'), 10, '10F はファラド'); near(parseSI('2.2pf') * 1e12, 2.2, '2.2pf'); for (const v of [1e-15, 4.7e-13, 3.3e-12, 1e-6, 2.2e3]) near(parseSI(fmtSI(v, '', 4).replace(' ', '')) / v, 1, `値の欄の往復 ${v}`);
 { const A = analyzeNet(docFrom('R1 R 2 0 0; R2 R 6 0 0; R3 R 4 2 1')); ok(A.dots.length === 1 && String(A.dots[0]) === '4,0', '端子が3つ集まる点に接続の印'); }
+// ---- スペクトル：1画面に入る周期の数によらず、山の周波数と振幅が正しい（画面と同じ刻み・長さの波形で）
+for (const cyc of [2.5, 5, 5.125, 7.13, 39, 45, 100, 240, 300, 500, 600]) {
+  const h = Math.min(1 / 1000, 1 / cyc / 100), t = Float64Array.from({ length: Math.round(2.3 / h) }, (_, i) => i * h), y = Array.from(t, x => 3 + Math.sin(2 * Math.PI * cyc * x)), s = scopeSpectrum(t, [y]), P = s.peaks[0];
+  near(P[0].a, 1, `スペクトル ${cyc} 周期：振幅`, 1e-2); near(P[0].f, cyc, `スペクトル ${cyc} 周期：周波数`, 5e-3); const i = s.a[0].indexOf(Math.max(...s.a[0])); near(s.a[0][i], 1, `${cyc} 周期：グラフの山の高さ`, 1e-2); ok(Math.abs(s.f[i] - cyc) <= s.df, `${cyc} 周期：グラフの山の位置 ${s.f[i]}`); ok(P.slice(1).every(q => q.a < 0.03), `${cyc} 周期：偽の山がない`); ok(s.f.length <= 1281, '点の数'); }
+{ const t = Array.from({ length: 2300 }, (_, i) => i / 1000), two = scopeSpectrum(t, [t.map(x => Math.sin(2 * Math.PI * 20 * x) + 0.1 * Math.sin(2 * Math.PI * 333.3 * x)), t.map(() => 5)]);
+  near(two.peaks[0][1].f, 333.3, '小さい高い成分の周波数', 5e-3); near(two.peaks[0][1].a, 0.1, '小さい高い成分の振幅', 1e-2); ok(two.f[two.f.length - 1] > 333, '振幅 5 % 以上の成分は画面に入る'); ok(two.peaks[1].length === 0, '直流だけなら山はない');
+  const z = [...Array.from({ length: 1000 }, (_, i) => i * 1e-3), ...Array.from({ length: 1000 }, (_, i) => 1 + i * 1e-4)], s = scopeSpectrum(z, [z.map(x => Math.sin(2 * Math.PI * 200 * x))]); near(s.peaks[0][0].f, 200, '横軸を変えて刻みが混ざっても、そろった区間だけを使う', 5e-3); ok(scopeSpectrum(t.slice(0, 100), [t.slice(0, 100)]) === null, '短すぎる波形は計算しない'); }
+{ let e = 0, seen = 0; for (let c = 0.7; c < 12; c += 0.13) for (const ph of [0, 1, 2]) { const t = Array.from({ length: 1100 }, (_, i) => i / 1024), q = scopeSpectrum(t, [t.map(x => Math.sin(2 * Math.PI * c * x + ph))]).peaks[0][0]; if (!q) continue; if (q.rough) seen++; else e = Math.max(e, Math.abs(q.a - 1), Math.abs(q.f / c - 1)); } ok(e < 0.02, `「約」の付かない山のずれは 2 % 以内：${e}`); ok(seen > 0, '周期が足りない山には「約」が付く'); }
+{ const f = (T) => { const t = Array.from({ length: 1100 }, (_, i) => i * T / 1024), P = scopeSpectrum(t, [t.map(x => 0.5 + [1, 2, 3, 4, 5].reduce((a, k) => a + Math.sin(2 * Math.PI * 50 * k * x + k) / k, 0))]).peaks[0]; return P; }; ok(f(0.05).filter(q => q.a > 0.1).every(q => q.rough), '分解能の 2.5 倍しか離れていない高調波は「約」'); const P = f(0.21).slice(0, 5); ok(P.every(q => !q.rough), '離れていれば「約」は付かない'); P.forEach((q, i) => { near(q.f, 50 * (i + 1), '高調波の周波数', 5e-3); near(q.a, 1 / (i + 1), '高調波の振幅', 2e-2); }); }
 // ---- 解けない回路は、わかる言葉で知らせる
 { const b = buildAnalog(docFrom('V1 V 0 2 1 v=5; V2 V 6 2 1 v=3; G1 GND 0 4 | 0 0 6 0; 0 4 6 4')); let m = ''; try { new Circuit(b.els, b.nn).start(); } catch (e) { m = e instanceof SimError ? e.message : 'x'; } ok(/電圧源/.test(m), '電圧源どうしの並列'); ok(/短絡/.test(buildAnalog(docFrom('V1 V 2 0 0 v=5; G1 GND 0 0 | 0 0 4 0')).warn.join()), '短絡の知らせ'); ok(/GND がない/.test(buildAnalog(docFrom('V1 V 2 0 0; R1 R 2 2 0 | 0 0 0 2; 4 0 4 2')).warn.join()), 'GND がないとき'); }
 { const A = analyzeNet(docFrom('R1 R 2 0 0; R2 R 2 4 0 | 0 0 4 4; 0 2 4 2')); ok(A.netOf[A.at(0, 2)] !== A.netOf[A.at(0, 0)], '交わるだけの配線はつながらない'); }

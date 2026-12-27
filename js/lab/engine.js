@@ -469,13 +469,42 @@ export function spectrum(y, dt) {
   for (let i = 0; i < n; i++) re[i] = (y[o + i] - mean) * (0.5 - 0.5 * Math.cos(2 * Math.PI * i / n));
   for (let i = 1, j = 0; i < n; i++) { let b = n >> 1; for (; j & b; b >>= 1) j ^= b; j ^= b; if (i < j) { const t = re[i]; re[i] = re[j]; re[j] = t; } }
   for (let len = 2; len <= n; len <<= 1) {
-    const a = -2 * Math.PI / len;
+    const a = -2 * Math.PI / len, C = Float64Array.from({ length: len / 2 }, (_, k) => Math.cos(a * k)), S = Float64Array.from({ length: len / 2 }, (_, k) => Math.sin(a * k));
     for (let i = 0; i < n; i += len) for (let k = 0; k < len / 2; k++) {
-      const c = Math.cos(a * k), s = Math.sin(a * k), u = i + k, v = u + len / 2;
+      const c = C[k], s = S[k], u = i + k, v = u + len / 2;
       const xr = re[v] * c - im[v] * s, xi = re[v] * s + im[v] * c;
       re[v] = re[u] - xr; im[v] = im[u] - xi; re[u] += xr; im[u] += xi;
     }
   }
   const out = []; for (let k = 0; k < n / 2; k++) out.push({ f: k / (n * dt), a: (k ? 4 : 2) / n * Math.hypot(re[k], im[k]) });
   return out;
+}
+
+// ハン窓をかけた正弦波の、山の中心から d 本ずれた所の大きさ（中心で 1）
+const hann = (d) => { d = Math.abs(d); return d < 1e-6 ? 1 : Math.abs(d - 1) < 1e-6 ? 0.5 : Math.abs(Math.sin(Math.PI * d) / (Math.PI * d * (1 - d * d))); };
+// 過渡解析の波形（時刻 t・値 ys の列）からスペクトルを作る。計算した刻みのまま使い、間引かない（間引くと、高い周波数が偽の低い周波数に化ける）
+//   戻り値：f・a（画面に出す点。大きい成分が入る所まで。a は ys と同じ順）、df 分解能、fmax 調べられる上限、n 使った点の数、
+//           peaks 大きい順の山 [{ f, a, rough }]（山が周波数の目盛りの間にあるときの低下を直した値）。波形が短すぎるときは null
+export function scopeSpectrum(t, ys) {
+  const N = t.length, h = t[N - 1] - t[N - 2]; let m = 1; if (!(h > 0) || !ys.length) return null;
+  while (m < N - 1 && Math.abs(t[N - m] - t[N - m - 1] - h) < 1e-3 * h) m++;   // 刻みがそろっている、新しい方の区間
+  let n = 1; while (n * 2 <= m) n *= 2; if (n < 256) return null;
+  const S = ys.map(y => spectrum(y.slice(N - n), h)), M = n / 2, df = 1 / (n * h), a = S.map(s => Float64Array.from(s, q => q.a)); let need = 0;
+  const peaks = a.map((v, c) => {
+    const o = Float64Array.from(v), P = []; let top = 0; v[0] = 0; for (let k = 1; k < M; k++) top = Math.max(top, o[k]);
+    let y0 = 0; for (let i = N - n; i < N; i++) y0 = Math.max(y0, Math.abs(ys[c][i])); if (!(top > 1e-9 * y0)) return P;   // 直流だけ（計算の丸めしか残っていない）
+    for (let k = 1; k < M - 1; k++) {
+      if (o[k] >= 0.05 * top) need = Math.max(need, k);
+      if (o[k] < 0.01 * top || o[k] < o[k - 1] || o[k] <= o[k + 1]) continue;
+      const g = o[k + 1] >= o[k - 1] ? 1 : -1, r = o[k + g] / o[k], d = Math.min(0.5, Math.max(0, (2 * r - 1) / (r + 1))), w = hann(d);
+      if (k > 1 && Math.abs(o[k - g] / o[k] - hann(1 + d) / w) < 0.1) { v[k] = o[k] / w; P.push({ f: (k + g * d) * df, a: v[k] }); } else P.push({ f: k * df, a: o[k] });   // 1つの正弦波の形をした山だけ直す
+    }
+    for (const p of P) p.rough = p.f < 4 * df || P.some(q => q !== p && q.a > 0.05 * p.a && Math.abs(q.f - p.f) < 4 * df);   // 周期の数が足りない山・隣の山と近い山は、値が数 % ずれる
+    return P.sort((p, q) => q.a - p.a);
+  });
+  let show = 160; while (show < Math.min(M, need * 1.15)) show *= 2; show = Math.min(M, show);
+  // 点が多いときは、数本ごとに最大を残してまとめる（細い山を消さない）
+  const G = Math.ceil(show / 1280), f = [], out = a.map(() => []), mx = a.map(v => v.reduce((p, q) => Math.max(p, q), 0) || 1);
+  for (let k = 0; k < show; k += G) { const e = Math.min(show, k + G); let kb = k, rb = -1; a.forEach((v, c) => { let b = 0; for (let j = k; j < e; j++) { if (v[j] > b) b = v[j]; if (v[j] / mx[c] > rb) { rb = v[j] / mx[c]; kb = j; } } out[c].push(b); }); f.push(kb * df); }
+  return { f, a: out, df, fmax: 1 / (2 * h), n, peaks };
 }

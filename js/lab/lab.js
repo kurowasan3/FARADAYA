@@ -3,7 +3,7 @@
 import { G, PARTS, pinPos, LED_COL, LED_VF, SEG_ON, rot } from './parts.js';
 import { Editor, emptyDoc, cleanDoc, paletteHTML } from './editor.js';
 import { buildAnalog, wireFlow, analyzeNet } from './net.js';
-import { Circuit, logspace, linspace, spectrum, isFromVf, bodeSummary } from './engine.js';
+import { Circuit, logspace, linspace, scopeSpectrum, isFromVf, bodeSummary } from './engine.js';
 import { Logic, truthTable, minimize, sopTeX, X } from './logic.js';
 import { Scope, LinePlot, CH } from './plot.js';
 import { fmtSI, parseSI, nice125 } from './units.js';
@@ -227,12 +227,12 @@ export function createLab(host, opt) {
     const selHTML = (k, opts, v) => `<select data-k="${k}">${opts.map(([a, b]) => `<option value="${esc(a)}" ${a === v ? 'selected' : ''}>${esc(b)}</option>`).join('')}</select>`;
     C.tabs = {
       scope(box) {
-        box.innerHTML = `<div class="plot scope"></div><div class="sc-ctl"><div class="seg2"><button type="button" data-z="-1" aria-label="横軸を縮める（時間を細かく見る）">−</button><span class="tdiv"></span><button type="button" data-z="1" aria-label="横軸を広げる">＋</button></div><div class="seg2 modes">${[['yt', '波形'], ['xy', 'X-Y'], ['fft', 'スペクトル']].map(([k, n]) => `<button type="button" data-m="${k}">${n}</button>`).join('')}</div><label class="ck"><input type="checkbox" data-k="trig" checked> 波形を止めて見る（トリガ）</label></div><div class="sc-ch"></div>`;
-        const plot = $('.plot', box); let mode = 'yt', fft = null; scope = new Scope(plot); scope.win = win; scope.setData(buf.t, chs());
+        box.innerHTML = `<div class="plot scope"></div><div class="sc-ctl"><div class="seg2"><button type="button" data-z="-1" aria-label="横軸を縮める（時間を細かく見る）">−</button><span class="tdiv"></span><button type="button" data-z="1" aria-label="横軸を広げる">＋</button></div><div class="seg2 modes">${[['yt', '波形'], ['xy', 'X-Y'], ['fft', 'スペクトル']].map(([k, n]) => `<button type="button" data-m="${k}">${n}</button>`).join('')}</div><label class="ck"><input type="checkbox" data-k="trig" checked> 波形を止めて見る（トリガ）</label></div><p class="an-note sc-fft" hidden></p><div class="sc-ch"></div>`;
+        const plot = $('.plot', box), fnote = $('.sc-fft', box); let mode = 'yt', fft = null, fkey = ''; scope = new Scope(plot); scope.win = win; scope.setData(buf.t, chs());
         const tdiv = () => { $('.tdiv', box).textContent = `${fmtSI(win / 10, 's')}/div`; }; tdiv();
         const chips = () => { $('.sc-ch', box).innerHTML = probes.length ? `<table class="mt"><thead><tr><th></th><th>今</th><th>振れ幅 Vpp</th><th>平均</th><th>実効値</th><th>周波数</th><th></th></tr></thead><tbody>${probes.map((p, i) => `<tr data-i="${i}"><th><i style="background:${CH[i]}"></i>${COLN[i]} ${esc(pname(p))}</th><td></td><td></td><td></td><td></td><td></td><td><button type="button" class="mini2" data-rm="${i}" aria-label="${esc(pname(p))}を外す">✕</button></td></tr>`).join('')}</tbody></table>` : ''; $$('[data-rm]', box).forEach(b => b.addEventListener('click', () => { probes.splice(+b.dataset.rm, 1); clearBuf(); chips(); })); };
         chips();
-        const setMode = (m) => { mode = m; $$('.modes button', box).forEach(b => { b.classList.toggle('on', b.dataset.m === m); b.setAttribute('aria-pressed', b.dataset.m === m); }); if (fft) { fft.destroy(); fft = null; } if (scope) scope.destroy(); if (m === 'fft') { scope = null; fft = new LinePlot(plot, 'スペクトル'); } else { scope = new Scope(plot); scope.mode = m; scope.win = win; scope.trig = $('[data-k="trig"]', box).checked; scope.setData(buf.t, chs()); } };
+        const setMode = (m) => { mode = m; $$('.modes button', box).forEach(b => { b.classList.toggle('on', b.dataset.m === m); b.setAttribute('aria-pressed', b.dataset.m === m); }); if (fft) { fft.destroy(); fft = null; } fkey = ''; fnote.hidden = m !== 'fft'; $('.sc-ch', box).hidden = m === 'fft'; if (scope) scope.destroy(); if (m === 'fft') { scope = null; fft = new LinePlot(plot, 'スペクトル'); } else { scope = new Scope(plot); scope.mode = m; scope.win = win; scope.trig = $('[data-k="trig"]', box).checked; scope.setData(buf.t, chs()); } };
         setMode('yt');
         $$('.modes button', box).forEach(b => b.addEventListener('click', () => setMode(b.dataset.m)));
         $('[data-k="trig"]', box).addEventListener('change', (e) => { if (scope) scope.trig = e.target.checked; });
@@ -243,7 +243,14 @@ export function createLab(host, opt) {
           frame(dt) {
             k += dt; if (scope) { if (scope.t !== buf.t) scope.setData(buf.t, chs()); scope.draw(); }
             if (k < 0.2) return; k = 0;
-            if (fft && buf.t.length > 64) { const sp = probes.map(p => spectrum(resample(buf.t, buf.y.get(p.key), 2048), (buf.t[buf.t.length - 1] - buf.t[0]) / 2047)), n = Math.min(sp[0] ? sp[0].length : 0, 160); if (n) fft.set({ x: sp[0].slice(0, n).map(q => q.f), xUnit: 'Hz', xName: 'f', panes: [{ label: '振幅スペクトル', unit: probes.every(p => UNIT[p.k] === UNIT[probes[0].k]) ? UNIT[probes[0].k] : '', lo: 0, series: sp.map((s, i) => ({ name: pname(probes[i]), color: CH[i], y: s.slice(0, n).map(q => q.a) })) }] }); }
+            if (fft) {
+              const key = `${buf.t.length}|${buf.t[buf.t.length - 1]}|${probes.map(p => p.key)}`; if (key === fkey) return; fkey = key;
+              const sp = probes.length && buf.t.length > 1 ? scopeSpectrum(buf.t, probes.map(p => buf.y.get(p.key))) : null;
+              if (!sp) { fft.set({ x: [], panes: [], empty: probes.length ? '波形をためています' : '部品を選んで「オシロに表示」を押すと、スペクトルが出ます' }); fnote.textContent = ''; return; }
+              const unit = (p) => UNIT[p.k];
+              fft.set({ x: sp.f, xUnit: 'Hz', xName: 'f', panes: [{ label: '振幅スペクトル（直流分を除く）', unit: probes.every(p => unit(p) === unit(probes[0])) ? unit(probes[0]) : '', lo: 0, series: sp.a.map((y, i) => ({ name: pname(probes[i]), color: CH[i], y })) }] });
+              fnote.innerHTML = `${sp.peaks.map((P, i) => `${COLN[i]} ${esc(pname(probes[i]))}：${P.length ? P.slice(0, 5).map(q => `${q.rough ? '約 ' : ''}${fmtSI(q.f, 'Hz', q.rough ? 2 : 4)} で ${q.rough ? '約 ' : ''}${fmtSI(q.a, unit(probes[i]), q.rough ? 2 : 3)}`).join('、') : '交流成分なし'}`).join('<br>')}<br><span class="muted small">大きい順に5つまで。値は振幅（片側）。分解能 ${fmtSI(sp.df, 'Hz')}、調べられる上限 ${fmtSI(sp.fmax, 'Hz')}、ハン窓・${sp.n}点${sp.peaks.some(P => P.slice(0, 5).some(q => q.rough)) ? '。「約」は、周期の数が足りないか隣の山と近くて、正確でない値です。しばらく待つか、横軸を広げてください' : ''}</span>`;
+            }
             if (scope) { const cs = chs(); $$('.sc-ch tr[data-i]', box).forEach(tr => { const c = cs[+tr.dataset.i], m = c && scope.measure(c), td = $$('td', tr); if (!c) return; td[0].textContent = fmtSI(c.y[c.y.length - 1], c.unit); if (m) { td[1].textContent = fmtSI(m.pp, c.unit); td[2].textContent = fmtSI(Math.abs(m.mean) < m.pp * 1e-3 ? 0 : m.mean, c.unit); td[3].textContent = fmtSI(m.rms, c.unit); td[4].textContent = m.f ? fmtSI(m.f, 'Hz') : '—'; } }); }
           } };
       },
@@ -315,7 +322,6 @@ export function createLab(host, opt) {
     const d = (part) => { const a = Float64Array.from(x0), b = Float64Array.from(x0); let m = 1e-30; for (const n of el.n) if (n >= 0) m = Math.max(m, Math.abs(r[part][n])); for (const n of el.n) if (n >= 0) { a[n] += e * r[part][n] / m; b[n] -= e * r[part][n] / m; } return (val(a) - val(b)) / (2 * e) * m; };
     return [d('re'), d('im')];
   }
-  function resample(t, y, n) { const out = new Float64Array(n), a = t[0], b = t[t.length - 1]; let j = 0; for (let i = 0; i < n; i++) { const x = a + (b - a) * i / (n - 1); while (j < t.length - 2 && t[j + 1] < x) j++; const d = t[j + 1] - t[j] || 1; out[i] = y[j] + (y[j + 1] - y[j]) * Math.min(1, Math.max(0, (x - t[j]) / d)); } return out; }
 
   // ================================================================ デジタル
   function digital() {
