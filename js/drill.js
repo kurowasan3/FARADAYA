@@ -5,7 +5,7 @@ import { addDrillLog } from './store.js';
 import { LEVELS } from './catalog.js';
 import { cardFeel, feelText, FEEL_LABELS, FEEL } from './drillfeel.js';
 
-export const FILE_VERSION = '0.1.3';
+export const FILE_VERSION = '0.1.4';
 
 // ---------------------------------------------------------------- 乱数・分数
 // テンプレートの中の乱数は rand を通す。makeFromTemplate が種から作った乱数に差し替えるので、
@@ -228,6 +228,13 @@ function formOK(text, form) {
 }
 
 // ---------------------------------------------------------------- 画面
+// 問題の式を、条件の区切り（,\quad と ,\;）で分ける。狭い画面では条件ごとに折り返す（1つの式のままだと、右の条件が画面の外に隠れる）
+export const exprParts = (q) => q.split(/,(?:\\quad\s*|\\;)/);
+function texParts(ctx, el, q, display) {
+  const ps = exprParts(q); if (ps.length < 2) { ctx.tex(el, q, display); return; }
+  el.textContent = ''; el.classList.add('dparts');
+  ps.forEach((s, i) => { const e = document.createElement('span'); el.append(e, ' '); ctx.tex(e, (display ? '\\displaystyle ' : '') + s + (i < ps.length - 1 ? ',' : ''), false); });
+}
 const KEYS = ['-', '.', '/', '^', '(', ')', '√', 'log'];
 const BKEYS = ['A', 'B', 'C', "'", '+', '(', ')', '⊕'];
 
@@ -368,7 +375,7 @@ function runDrill(view, ctx, topic, opts = {}) {
         <p class="muted small dhint-note" id="dhintnote">ヒントを開いて正解しても記録に残ります（段数つき）。3段のあとは答えを見られます（不正解として記録）。</p>
         <div id="dfb"></div>
       </div>`;
-    ctx.tex(view.querySelector('#dexpr'), p.q, true);
+    texParts(ctx, view.querySelector('#dexpr'), p.q, true);
     ctx.math(view.querySelector('.dask'));
     const inp = view.querySelector('#dans'), pv = view.querySelector('#dpv');
     inp.focus({ preventScroll: true });
@@ -482,7 +489,7 @@ function runDrill(view, ctx, topic, opts = {}) {
       </div>`;
     ctx.setImmersive(false);
     if (view.querySelector('.dmiss')) ctx.math(view.querySelector('.dmiss'));
-    view.querySelectorAll('.dr-q').forEach(el => ctx.tex(el, rows[+el.dataset.k].p.q, false));
+    view.querySelectorAll('.dr-q').forEach(el => texParts(ctx, el, rows[+el.dataset.k].p.q, false));
     const pick = (a) => a[Math.floor(Math.random() * a.length)];
     ctx.birdSay(pick(ok === n
       ? ['全問正解！ 計算が安定してきました。', 'パーフェクト！ 手が覚えてきましたね。', '全問正解です。次は時間を少し縮めてみよう。']
