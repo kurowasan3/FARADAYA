@@ -432,7 +432,7 @@ const isNumber = (src) => { try { return freeVars(parse(src)).size === 0; } catc
 export function fieldHint(f) {
   switch (f.kind) {
     case 'bool': return "例：A'B+C（否定は '）";
-    case 'expr': return f.tol ? '有効数字 2〜3 桁の数で' : isNumber(f.value.src) ? '丸めずに（例：2/3、√2）' : '';   // 丸めた小数は不正解になるので、先に知らせる
+    case 'expr': return f.tol ? '有効数字 2〜3 桁の数で' : isNumber(f.value.src) ? '丸めずに（例：2/3）' : '';   // 丸めた小数は不正解になるので、先に知らせる
     case 'set': return `${f.items.length}つの値をカンマで区切って（順不同）`;
     case 'tuple': return `(${f.items.map((_, i) => 'abcde'[i]).join(', ')}) の形で`;
     case 'ratio': return `${f.items.map((_, i) => 'abcde'[i]).join(':')} の形で`;
