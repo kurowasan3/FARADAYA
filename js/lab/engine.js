@@ -438,25 +438,37 @@ export class Circuit {
   sweep(id, vals, read, key = 'v') {
     const el = this.byId.get(id), src = el && el.K.src && key === 'v', keep = el && el.p[key];
     if (!el) throw new SimError('掃引する部品を選んでください。');
-    this.resetNL(); let x = null; const out = [];
+    this.resetNL(); let x = null; const out = []; this.why = '';   // why：計算できない点があったときの理由
     for (const v of vals) {
       if (src) this.over = { id, v }; else { el.p = { ...el.p, [key]: v }; if (el.K.make) el.K.make(el); }
-      try { x = this.op(x); this.updateCur(); out.push(read(this)); } catch { x = null; this.resetNL(); out.push(null); }
+      try { x = this.op(x); this.updateCur(); out.push(read(this)); } catch (e) { this.why = e.message; x = null; this.resetNL(); out.push(null); }
     }
     this.over = null; if (!src) { el.p = { ...el.p, [key]: keep }; if (el.K.make) el.K.make(el); }
     return out;
   }
 }
 export const logspace = (a, b, n) => Array.from({ length: n }, (_, i) => a * (b / a) ** (i / (n - 1)));
+// 掃引の結果の最大を、細かく計算し直して求める。at(xs) → ys。端が最大・平らな所が続くときは null
+export function sweepMax(X, Y, at) {
+  const y = Y.map(v => (Number.isFinite(v) ? v : -Infinity)), k = y.indexOf(Math.max(...y)), fin = y.filter(v => v > -Infinity), n = X.length;
+  if (!(k > 0 && k < n - 1) || y[k] - Math.min(...fin) < 1e-12 || !(y[k] - Math.max(y[0], y[n - 1]) > 1e-3 * (y[k] - Math.min(...fin)))) return null;
+  let a = X[k - 1], b = X[k + 1], best = { x: X[k], y: y[k] };
+  for (let pass = 0; pass < 3; pass++) { const xs = linspace(a, b, 41), ys = at(xs); let j = -1; ys.forEach((v, i) => { if (Number.isFinite(v) && (j < 0 || v > ys[j])) j = i; }); if (j <= 0 || j >= 40) break; best = { x: xs[j], y: ys[j] }; a = xs[j - 1]; b = xs[j + 1]; }
+  return best;
+}
 export const linspace = (a, b, n) => Array.from({ length: n }, (_, i) => a + (b - a) * i / (n - 1));
 
 // 利得 [dB] の曲線から、最大・−3 dB の周波数・帯域を読み取る
+//   edge：最大が範囲の端にあり、その外でまだ増えていそう（通過域が範囲に入っていないので、−3 dB は決められない）。zero：出力に交流分がない
 //   kind：'pass' 山をはさんで2つ（帯域通過）、'stop' 谷をはさんで2つ（帯域阻止。f0 は谷の周波数）、'' それ以外
 export function bodeSummary(f, dB) {
   let k = 0, m = 0; dB.forEach((v, i) => { if (v > dB[k]) k = i; if (v < dB[m]) m = i; });
   const top = dB[k], lv = top - 10 * Math.log10(2), cut = [];
   for (let i = 1; i < f.length; i++) if ((dB[i - 1] < lv) !== (dB[i] < lv)) cut.push(f[i - 1] * (f[i] / f[i - 1]) ** ((lv - dB[i - 1]) / (dB[i] - dB[i - 1])));
-  const o = { top, f: f[k], cut, kind: '' };
+  const o = { top, f: f[k], cut, kind: '', zero: !(top > -300), edge: false };
+  if (o.zero) { o.cut = []; return o; }
+  if (k === 0 || k === f.length - 1) { const d = k ? -1 : 1; let j = k + d; while (j > 0 && j < f.length - 1 && Math.abs(Math.log10(f[j] / f[k])) < 0.02) j += d; o.edge = (top - dB[j]) / Math.abs(Math.log10(f[j] / f[k])) > 0.2; }   // 端の傾きが 0.2 dB/decade を超える（1次の回路なら、遮断周波数の誤差が 0.5 % を超える）
+  if (o.edge) { o.cut = []; return o; }
   if (cut.length === 2) { const inn = (x) => x > cut[0] && x < cut[1]; o.kind = inn(f[k]) ? 'pass' : inn(f[m]) ? 'stop' : ''; if (o.kind) { o.f0 = o.kind === 'pass' ? f[k] : f[m]; o.bw = cut[1] - cut[0]; o.Q = o.f0 / o.bw; } }
   return o;
 }

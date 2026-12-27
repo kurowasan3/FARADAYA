@@ -1,5 +1,5 @@
 // 実験室の計算：回路エンジン・論理回路・半導体の式を、手で求めた理論値と比べる
-import { Circuit, linspace, logspace, spectrum, scopeSpectrum, SimError, bodeSummary } from '../js/lab/engine.js';
+import { Circuit, linspace, logspace, spectrum, scopeSpectrum, SimError, bodeSummary, sweepMax } from '../js/lab/engine.js';
 import { Scope } from '../js/lab/plot.js';
 import { buildAnalog, analyzeNet, wireFlow } from '../js/lab/net.js';
 import { Logic, truthTable, minimize, sopTeX, X } from '../js/lab/logic.js';
@@ -84,6 +84,17 @@ for (const cyc of [2.5, 5, 5.125, 7.13, 39, 45, 100, 240, 300, 500, 600]) {
   { const s = mk(1, 1000, x => Math.exp(-x) * S(5)(x)); near(s.measure(s.ch[0]).f, 5, '減衰振動の周波数', 1e-2); }
   for (const d of [-170, -90, -45, 0, 30, 90, 179]) for (const c of [1.7, 5.3]) { const s = mk(1, 1000, S(c), x => 2 + 0.3 * S(c, d * Math.PI / 180)(x)), m = s.ch.map(z => s.measure(z)); if (m[1].T) ok(Math.abs(s.phase(s.ch[0], s.ch[1], m[0], m[1]) - d) < 0.3, `位相差 ${d}°・${c} 周期：${s.phase(s.ch[0], s.ch[1], m[0], m[1])}`); else ok(c < 2, `位相差 ${d}°・${c} 周期が出ない`); }
   { const s = mk(1, 1000, S(5), S(7)), m = s.ch.map(z => s.measure(z)); ok(s.phase(s.ch[0], s.ch[1], m[0], m[1]) === null, '周波数が違えば位相差は出さない'); } }
+// ---- 周波数応答の読み取り：通過域が範囲に入っていないときは −3 dB を出さない。DC 掃引の最大は細かく求める
+{ const V1 = { id: 'V1', k: 'V', n: [0, -1], p: { w: 'dc', v: 10 } }, R = (id, a, b, r) => ({ id, k: 'R', n: [a, b], p: { r } }), CP = (a, b, c) => ({ id: 'C', k: 'C', n: [a, b], p: { c } }), fc = 1 / (2 * Math.PI * 1e-3);
+  const B = (els, f0, f1) => { const c = new Circuit(els, 2), g = r => Math.hypot(r.re[1], r.im[1]), A = c.ac('V1', logspace(f0, f1, 241), g); return bodeSummary(A.map(r => r.f), A.map(r => 20 * Math.log10(g(r) || 1e-30))); };
+  const lp = [V1, R('R', 0, 1, 1e3), CP(1, -1, 1e-6)], hp = [V1, CP(0, 1, 1e-6), R('R', 1, -1, 1e3)];
+  for (const f0 of [0.1, 1, 10, 15, 20, 50, 100, 159, 1e3]) { const b = B(lp, f0, 1e6); if (b.edge) ok(f0 > 15 && !b.cut.length, `ローパス ${f0} Hz から：−3 dB を出さない`); else near(b.cut[0], fc, `ローパス ${f0} Hz から：−3 dB`, 1e-2); }
+  for (const f1 of [100, 1e3, 1e4, 1e6]) { const b = B(hp, 1, f1); if (b.edge) ok(f1 < 1700 && !b.cut.length, `ハイパス ${f1} Hz まで：−3 dB を出さない`); else near(b.cut[0], fc, `ハイパス ${f1} Hz まで：−3 dB`, 1e-2); }
+  ok(B(lp, 1e3, 1e6).edge && B(hp, 1, 100).edge, '通過域が範囲の外なら知らせる'); { const b = B([V1, R('R', 0, 1, 1e3), R('R2', 1, -1, 1e3)], 1, 1e6); ok(!b.edge && !b.zero && !b.cut.length, '平らな特性'); } ok(B([V1, R('R', 0, -1, 1e3), R('R2', 1, -1, 1e3)], 1, 1e6).zero, '出力が 0 のときは利得を出さない');
+  const c = new Circuit([V1, R('Rs', 0, 1, 1e3), R('RL', 1, -1, 1e3)], 2), P = (xs) => c.sweep('RL', xs, s => s.elP(s.el('RL')), 'r'); for (const X of [linspace(10, 1e4, 201), logspace(100, 1e5, 201), linspace(1e4, 10, 201)]) { const m = sweepMax(X, P(X), P); near(m.x, 1e3, '最大電力の抵抗', 2e-3); near(m.y, 25e-3, '最大電力', 1e-6); }
+  const id = (xs) => xs, X = linspace(0, 1, 201); ok(sweepMax(X, id(X), id) === null, '端が最大なら出さない'); const sat = (xs) => xs.map(x => Math.min(x, 0.5) + 1e-9 * Math.sin(999 * x)); ok(sweepMax(X, sat(X), sat) === null, '飽和して平らなら出さない'); ok(sweepMax(X, X.map(() => NaN), id) === null, '全部の点が計算できないとき');
+  ok(sweepMax(X, X.map(x => 1e-15 * Math.sin(9 * x)), xs => xs.map(x => 1e-15 * Math.sin(9 * x))) === null, '丸めの揺れを最大と読まない'); { const t = sim('transformer'); t.sweep('V1', [0, 1], s => s.v(0)); ok(/動作点がありません/.test(t.why), `計算できない理由：${t.why}`); }
+  for (const s of ['−10', '-10', '－10', '−1.5k']) near(parseSI(s), s.includes('k') ? -1500 : -10, `負の数 ${s} を読む`); }
 // ---- 解けない回路は、わかる言葉で知らせる
 { const b = buildAnalog(docFrom('V1 V 0 2 1 v=5; V2 V 6 2 1 v=3; G1 GND 0 4 | 0 0 6 0; 0 4 6 4')); let m = ''; try { new Circuit(b.els, b.nn).start(); } catch (e) { m = e instanceof SimError ? e.message : 'x'; } ok(/電圧源/.test(m), '電圧源どうしの並列'); ok(/短絡/.test(buildAnalog(docFrom('V1 V 2 0 0 v=5; G1 GND 0 0 | 0 0 4 0')).warn.join()), '短絡の知らせ'); ok(/GND がない/.test(buildAnalog(docFrom('V1 V 2 0 0; R1 R 2 2 0 | 0 0 0 2; 4 0 4 2')).warn.join()), 'GND がないとき'); }
 { const A = analyzeNet(docFrom('R1 R 2 0 0; R2 R 2 4 0 | 0 0 4 4; 0 2 4 2')); ok(A.netOf[A.at(0, 2)] !== A.netOf[A.at(0, 0)], '交わるだけの配線はつながらない'); }

@@ -3,7 +3,7 @@
 import { G, PARTS, pinPos, LED_COL, LED_VF, SEG_ON, rot } from './parts.js';
 import { Editor, emptyDoc, cleanDoc, paletteHTML } from './editor.js';
 import { buildAnalog, wireFlow, analyzeNet } from './net.js';
-import { Circuit, logspace, linspace, scopeSpectrum, isFromVf, bodeSummary } from './engine.js';
+import { Circuit, logspace, linspace, scopeSpectrum, isFromVf, bodeSummary, sweepMax } from './engine.js';
 import { Logic, truthTable, minimize, sopTeX, X } from './logic.js';
 import { Scope, LinePlot, CH } from './plot.js';
 import { fmtSI, parseSI, nice125 } from './units.js';
@@ -260,11 +260,13 @@ export function createLab(host, opt) {
             }
           } };
       },
+      // 周波数応答の最初の出力：入力を変えると変わる所を選ぶ（電源の両端などを選ぶと、応答がいつも 0 か 1 になる）
       ac(box) {
+        const firstOut = (a, list) => { try { const s2 = new Circuit(net.els.map(e => ({ ...e })), net.nn), r = s2.ac(a.src, [Math.sqrt(a.f0 * a.f1)])[0], src = new Set(srcs().map(s => s.id)); return list.find(c => { const p = parseProbe(c), e = s2.el(p.id); if (src.has(p.id)) return false; const v = (n) => (n < 0 ? [0, 0] : [r.re[n], r.im[n]]), [i, j] = p.k === 'N' ? [p.pin, -1] : e.k === 'Q' || e.k === 'M' ? [1, 2] : e.k === 'E' || e.k === 'G' ? [2, 3] : [0, 1], x = v(e.n[i]), y = j < 0 ? [0, 0] : v(e.n[j]); return Math.hypot(x[0] - y[0], x[1] - y[1]) > 1e-9; }); } catch { return null; } };
         const S = srcs(); if (!S.length) { box.innerHTML = '<p class="muted pad">入力にする電圧源か電流源を置くと、周波数応答を調べられます。</p>'; return null; }
         const a = C.acSet = C.acSet || { src: set.ac?.src, f0: set.ac?.f0 || 10, f1: set.ac?.f1 || 1e6, out: (set.ac?.ch || [])[0] };
         if (!S.some(s => s.id === a.src)) a.src = (S.find(s => s.p.w && s.p.w !== 'dc') || S[0]).id;
-        const opts = outOpts(a.out).filter(o => o[0][0] !== 'P'); if (!a.out || !net.els.some(e => e.id === a.out.split(/[:.]/)[1])) a.out = (opts.find(o => !o[0].endsWith(a.src)) || opts[0])[0];
+        const opts = outOpts(a.out).filter(o => o[0][0] !== 'P'); if (!a.out || !net.els.some(e => e.id === a.out.split(/[:.]/)[1])) a.out = firstOut(a, [...(set.ch || []).filter(c => opts.some(o => o[0] === c)), ...opts.map(o => o[0])].filter(c => c[0] !== 'I')) || opts[0][0];
         box.innerHTML = `<div class="an-ctl"><label>入力${selHTML('src', S.map(s => [s.id, s.id]), a.src)}</label><label>出力${selHTML('out', opts, a.out)}</label><label>周波数<input data-k="f0" value="${fmtSI(a.f0).replace(' ', '')}"></label><label>〜<input data-k="f1" value="${fmtSI(a.f1).replace(' ', '')}"> Hz</label></div><div class="plot bode"></div><p class="an-note"></p><p class="muted small">動作点で小信号に直線化し、入力の電源だけを振幅 1・位相 0° として計算しています（ほかの電源の交流分は 0）。</p>`;
         const pl = new LinePlot($('.plot', box), 'ボード線図'); let seen = -1;
         const run = () => {
@@ -273,10 +275,10 @@ export function createLab(host, opt) {
             const s2 = new Circuit(net.els.map(e => ({ ...e })), net.nn), p = parseProbe(a.out), el = s2.el(p.id), v = (r, n) => (n < 0 ? [0, 0] : [r.re[n], r.im[n]]);
             const pick = (r) => { if (p.k === 'N') return v(r, el.n[p.pin]); if (p.k === 'V') { const [i, j] = el.k === 'Q' || el.k === 'M' ? [1, 2] : el.k === 'E' || el.k === 'G' ? [2, 3] : [0, 1]; const x = v(r, el.n[i]), y = v(r, el.n[j]); return [x[0] - y[0], x[1] - y[1]]; } return acI(s2, el, r); };
             const R = s2.ac(a.src, logspace(a.f0, a.f1, 241), r => Math.hypot(...pick(r))), f = R.map(r => r.f), H = R.map(pick), mag = H.map(([x, y]) => 20 * Math.log10(Math.hypot(x, y) || 1e-30)); let prev = 0; const ph = H.map(([x, y], i) => { let d = Math.atan2(y, x) * 180 / Math.PI; if (i) { while (d - prev > 180) d -= 360; while (d - prev < -180) d += 360; } prev = d; return d; });
-            const B = bodeSummary(f, mag), { top, cut } = B;
+            const B = bodeSummary(f, mag), { top, cut } = B; if (B.zero) { pl.set({ x: [], panes: [], empty: '出力に交流分が出ていません' }); note.textContent = 'この入力を変えても、選んだ出力は変わりません。入力と出力の選び方、部品のつながりを確かめてください。'; return; }
             const unit = p.k === 'I' ? '（A/入力1）' : '';
             pl.set({ x: f, logX: true, xUnit: 'Hz', xName: 'f =', marks: cut.slice(0, 2).map(c => ({ x: c, label: `−3 dB ${fmtSI(c, 'Hz')}` })), panes: [{ label: `利得 [dB]${unit}`, plain: true, unit: ' dB', step: 20, min: top - 120, series: [{ name: '利得', color: CH[1], y: mag }] }, { label: '位相 [°]', plain: true, unit: '°', step: 45, series: [{ name: '位相', color: CH[0], y: ph }] }] });
-            note.textContent = `最大 ${(Math.abs(top) < 5e-3 ? 0 : top).toFixed(2).replace('-', '−')} dB（${fmtSI(10 ** (top / 20), '', 4)}倍、f = ${fmtSI(B.f, 'Hz')}）${cut.length ? `・−3 dB：${cut.map(c => fmtSI(c, 'Hz', 4)).join('、')}` : ''}${B.kind ? `・${B.kind === 'stop' ? `谷 ${fmtSI(B.f0, 'Hz', 4)}・阻止帯域の幅` : '帯域幅'} ${fmtSI(B.bw, 'Hz')}（Q ≈ ${+B.Q.toPrecision(3)}）` : ''}`;
+            note.textContent = `最大 ${(Math.abs(top) < 5e-3 ? 0 : top).toFixed(2).replace('-', '−')} dB（${fmtSI(10 ** (top / 20), '', 4)}倍、f = ${fmtSI(B.f, 'Hz')}）${cut.length ? `・−3 dB：${cut.map(c => fmtSI(c, 'Hz', 4)).join('、')}` : ''}${B.kind ? `・${B.kind === 'stop' ? `谷 ${fmtSI(B.f0, 'Hz', 4)}・阻止帯域の幅` : '帯域幅'} ${fmtSI(B.bw, 'Hz')}（Q ≈ ${+B.Q.toPrecision(3)}）` : ''}${B.edge ? '。最大が範囲の端にあるので、−3 dB の周波数は決められません。周波数の範囲を広げてください（理想の積分回路のように、広げても決まらない特性もあります）' : ''}`;
           } catch (e) { pl.set({ x: [], panes: [], empty: '計算できませんでした' }); note.textContent = e.message; }
         };
         bindK(box, a, run); run(); return { destroy: () => pl.destroy(), frame: () => { if (seen !== rev) run(); } };
@@ -294,15 +296,19 @@ export function createLab(host, opt) {
           seen = rev; const note = $('.an-note', box); note.textContent = '';
           try {
             if (s.out) { s.outs = [s.out, ...s.outs.slice(1)]; }
-            const [id, key] = s.x.split('.'), q = PARTS[ed.comp(id).t].params.find(q => q.key === key), lg = s.log && s.a > 0 && s.b > 0; const X = lg ? logspace(s.a, s.b, 201) : linspace(s.a, s.b, 201);
-            const el2 = s.x2 && s.x2.split('.'), v2 = el2 ? s.vals2.split(/[,、，\s]+/).map(parseSI).filter(Number.isFinite).slice(0, 8) : []; if (el2 && el2.join() === [id, key].join()) throw new Error('横軸と別の値を選んでください。');
+            const [id, key] = s.x.split('.'), q = PARTS[ed.comp(id).t].params.find(q => q.key === key), inR = (v, q) => Math.min(q.max ?? Infinity, Math.max(q.min ?? -Infinity, v)), A = inR(s.a, q), Z = inR(s.b, q), warn = [];
+            if (A === Z) throw new Error(`${q.label.replace(/（.*/, '')}は ${fmtSI(q.min, q.unit)} 〜 ${fmtSI(q.max, q.unit)} の範囲で変えられます。`);
+            if ([[s.a, A], [s.b, Z]].some(([u, w]) => u !== w && !(u === 0 && w <= 1e-3))) warn.push(`${q.label.replace(/（.*/, '')}に使えない値を除き、${fmtSI(A, q.unit)} 〜 ${fmtSI(Z, q.unit)} で計算しました。`);
+            const lg = s.log && A > 0 && Z > 0; if (s.log && !lg) warn.push('0 以下の値は対数の軸に描けないので、等間隔の軸にしています。'); const X = lg ? logspace(A, Z, 201) : linspace(A, Z, 201);
+            const el2 = s.x2 && s.x2.split('.'), v2 = el2 ? s.vals2.split(/[,、，\s]+/).map(parseSI).filter(v => { const q2 = PARTS[ed.comp(el2[0]).t].params.find(q => q.key === el2[1]); if (!Number.isFinite(v)) return false; if (inR(v, q2) === v) return true; warn.push(`${el2[0]} = ${fmtSI(v, q2.unit)} は使えない値なので除きました。`); return false; }).slice(0, 8) : []; if (el2 && el2.join() === [id, key].join()) throw new Error('横軸と別の値を選んでください。');
             const pr = s.outs.map(parseProbe), col = ['#3fd0ff', '#ffd23f', '#ff6fd0', '#6bea7a', '#ffa06b', '#b79bff', '#7be0c3', '#f2f2f2'];
-            const runs = (v2.length ? v2 : [null]).map(v => { const els = net.els.map(e => (v != null && e.id === el2[0] ? { ...e, p: { ...e.p, [el2[1]]: v, ...(e.k === 'V' || e.k === 'I' ? { w: 'dc' } : {}) } } : { ...e })).map(e => (e.id === id && (e.k === 'V' || e.k === 'I') ? { ...e, p: { ...e.p, w: 'dc' } } : e)); const c2 = new Circuit(els, net.nn); const rd = (sm) => pr.map(p => { const e = sm.el(p.id); return p.k === 'N' ? sm.v(e.n[p.pin]) : p.k === 'V' ? sm.elV(e) : p.k === 'I' ? sm.elI(e) : sm.elP(e); }); return { v, r: c2.sweep(id, X, rd, key) }; });
+            const runs = (v2.length ? v2 : [null]).map(v => { const els = net.els.map(e => (v != null && e.id === el2[0] ? { ...e, p: { ...e.p, [el2[1]]: v, ...(e.k === 'V' || e.k === 'I' ? { w: 'dc' } : {}) } } : { ...e })).map(e => (e.id === id && (e.k === 'V' || e.k === 'I') ? { ...e, p: { ...e.p, w: 'dc' } } : e)); const c2 = new Circuit(els, net.nn); const rd = (sm) => pr.map(p => { const e = sm.el(p.id); return p.k === 'N' ? sm.v(e.n[p.pin]) : p.k === 'V' ? sm.elV(e) : p.k === 'I' ? sm.elI(e) : sm.elP(e); }); return { v, c2, rd, r: c2.sweep(id, X, rd, key) }; });
             const u2 = el2 ? PARTS[ed.comp(el2[0]).t].params.find(q => q.key === el2[1]).unit : '';
             pl.set({ x: X, logX: lg, xUnit: q.unit, xName: `${id} =`, panes: pr.map((p, k) => ({ label: `${pname(p)}${s.logY ? '（log₁₀ |' + UNIT[p.k] + '|）' : ''}`, unit: s.logY ? '' : UNIT[p.k], plain: s.logY, min: s.logY ? -15 : undefined, series: runs.map((R, i) => ({ name: R.v == null ? pname(p) : fmtSI(R.v, u2), color: col[i], y: R.r.map(r => (r ? (s.logY ? Math.log10(Math.abs(r[k]) || 1e-30) : r[k]) : NaN)) })) })) });
-            if (runs.length === 1 && !s.logY) { const y = runs[0].r.map(r => (r ? r[pr.length - 1] : -Infinity)), k = y.indexOf(Math.max(...y)); if (k > 0 && k < X.length - 1) note.textContent = `${pname(pr[pr.length - 1])}の最大：${fmtSI(y[k], UNIT[pr[pr.length - 1].k])}（横軸 ${fmtSI(X[k], q.unit)}）`; }
+            if (runs.length === 1 && !s.logY) { const n = pr.length - 1, R = runs[0], g = (a) => a.map(r => (r ? r[n] : NaN)), M = sweepMax(X, g(R.r), xs => g(R.c2.sweep(id, xs, R.rd, key))); if (M) note.textContent = `${pname(pr[n])}の最大：${fmtSI(M.y, UNIT[pr[n].k])}（横軸 ${fmtSI(M.x, q.unit)}）`; }
             if (v2.length) note.textContent = `曲線：${runs.map(r => `${el2[0]} = ${fmtSI(r.v, u2)}`).join('、')}（下から順に${v2[0] < v2[v2.length - 1] ? '' : '大きい値'}）`.replace('（下から順に）', '');
-            if (runs.some(R => R.r.some(r => !r))) note.textContent += ' 一部の点は計算が収束せず、抜けています。';
+            if (runs.some(R => R.r.some(r => !r))) { const all = runs.flatMap(R => R.r), k = all.filter(r => !r).length; warn.push(`${all.length} 点のうち ${k} 点は計算できず、抜けています（${(runs.find(R => R.c2.why)?.c2.why || '').replace(/。$/, '')}）。`); }
+            if (warn.length) note.textContent = [note.textContent, ...warn].filter(Boolean).join(note.textContent ? '。' : '').replace(/。。/g, '。');
           } catch (e) { pl.set({ x: [], panes: [], empty: '計算できませんでした' }); note.textContent = e.message; }
         };
         bindK(box, s, run); run(); return { destroy: () => pl.destroy(), frame: () => { if (seen !== rev) run(); } };

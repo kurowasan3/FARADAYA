@@ -104,7 +104,7 @@ export class LinePlot extends Canvas {
     if (!this.W) return; const g = this.begin(), { W, H, x, panes } = this; if (!x.length || !panes.length) { this.text(this.empty || 'まだ結果がありません', W / 2, H / 2, '#9fb9bd', 'center'); return; }
     const L = 58, R = 12, B = 22, gap = 10, ph = (H - B - 6 - gap * (panes.length - 1)) / panes.length;
     const lx = this.logX ? Math.log10 : (v) => v, a = lx(x[0]), b = lx(x[x.length - 1]), px = (v) => L + (lx(v) - a) / (b - a || 1) * (W - L - R);
-    const xt = []; if (this.logX) for (let e = Math.ceil(a - 1e-9); e <= b + 1e-9; e++) xt.push(10 ** e); else { const s = nice125((b - a) / Math.max(3, Math.floor((W - L) / 90))); for (let v = Math.ceil(a / s - 1e-9) * s; v <= b + s * 1e-6; v += s) xt.push(Math.abs(v) < s * 1e-9 ? 0 : v); }
+    const xt = []; if (this.logX) for (let e = Math.ceil(Math.min(a, b) - 1e-9); e <= Math.max(a, b) + 1e-9; e++) xt.push(10 ** e); else { const s = nice125(Math.abs(b - a) / Math.max(3, Math.floor((W - L) / 90))); for (let v = Math.ceil(Math.min(a, b) / s - 1e-9) * s; v <= Math.max(a, b) + s * 1e-6; v += s) xt.push(Math.abs(v) < s * 1e-9 ? 0 : v); }
     this.geo = [];
     panes.forEach((p, k) => {
       const y0 = 6 + k * (ph + gap); let lo = Infinity, hi = -Infinity;
@@ -112,7 +112,7 @@ export class LinePlot extends Canvas {
       if (!(hi >= lo)) { lo = 0; hi = 1; } if (p.lo != null) lo = Math.min(p.lo, lo); if (p.hi != null) hi = Math.max(p.hi, hi); if (p.min != null) lo = Math.max(lo, p.min); if (hi - lo < 1e-12 * (1 + Math.abs(hi))) { const m = Math.abs(hi) || 1; lo -= m / 2; hi += m / 2; }
       const st = p.step && (hi - lo) / p.step <= 9 && (hi - lo) / p.step >= 2 ? p.step : nice125((hi - lo) / Math.max(2, Math.floor(ph / 34))); lo = Math.floor(lo / st + 1e-6) * st; hi = Math.ceil(hi / st - 1e-6) * st;
       const py = (v) => y0 + ph - (v - lo) / (hi - lo) * ph;
-      g.lineWidth = 1; g.strokeStyle = '#17353b'; g.beginPath(); if (this.logX) for (let e = Math.floor(a); e < b; e++) for (let m = 2; m < 10; m++) { const v = m * 10 ** e; if (v > x[0] && v < x[x.length - 1]) { const q = Math.round(px(v)) + .5; g.moveTo(q, y0); g.lineTo(q, y0 + ph); } } g.globalAlpha = .6; g.stroke(); g.globalAlpha = 1;
+      g.lineWidth = 1; g.strokeStyle = '#17353b'; g.beginPath(); const xa = Math.min(x[0], x[x.length - 1]), xb = Math.max(x[0], x[x.length - 1]); if (this.logX) for (let e = Math.floor(Math.min(a, b)); e < Math.max(a, b); e++) for (let m = 2; m < 10; m++) { const v = m * 10 ** e; if (v > xa && v < xb) { const q = Math.round(px(v)) + .5; g.moveTo(q, y0); g.lineTo(q, y0 + ph); } } g.globalAlpha = .6; g.stroke(); g.globalAlpha = 1;
       g.strokeStyle = '#25474f'; g.beginPath(); for (const v of xt) { const q = Math.round(px(v)) + .5; g.moveTo(q, y0); g.lineTo(q, y0 + ph); } for (let v = lo; v <= hi + st / 2; v += st) { const q = Math.round(py(v)) + .5; g.moveTo(L, q); g.lineTo(W - R, q); } g.stroke();
       for (let v = lo; v <= hi + st / 2; v += st) this.text(p.plain ? String(+(Math.abs(v) < st * 1e-6 ? 0 : v).toPrecision(5)).replace('-', '−') : fmtSI(Math.abs(v) < st * 1e-6 ? 0 : v, p.unit || ''), L - 6, py(v) + 4, '#9fb9bd', 'right');
       g.save(); g.beginPath(); g.rect(L, y0, W - L - R, ph); g.clip();
