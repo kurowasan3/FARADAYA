@@ -1,6 +1,6 @@
 // 全問の答えを、答えとは別の方法（回路シミュレーション・数値計算・真理値表）で確かめる
 import { loadProblems, buildBody } from '../tools/build_data.mjs';
-import { parseSpec, checkField, parseBool } from '../js/answer.js';
+import { parseSpec, checkField, parseBool, fieldHint } from '../js/answer.js';
 import { compile, freeVars } from '../js/parser.js';
 import { buildAnalog } from '../js/lab/net.js';
 import { docFrom } from '../js/lab/library.js';
@@ -40,6 +40,8 @@ for (const p of await loadProblems()) {
 }
 // 誤答の選択肢が、正解と同じ値（別の書き方）になっていないこと
 for (const p of await loadProblems()) { const F = parseSpec(buildBody(p).in).parts.flatMap(x => x.fields); p.a.forEach((a, i) => { for (const d of a[2] || []) ok(checkField(F[i], { mode: 'plain', text: d }).ok === false, `${p.id} (${i + 1})：誤答 ${d} が正解になる`); }); }
+// 答えが数の欄では、丸めない（分数や √ のまま）ことを入力欄で知らせる。文字式の欄には出さない
+for (const p of await loadProblems()) for (const f of parseSpec(buildBody(p).in).parts.flatMap(x => x.fields)) if (f.kind === 'expr' && !f.tol) ok(/丸めずに/.test(fieldHint(f)) === !/[A-Za-zα-ω]/.test(f.value.src.replace(/sqrt|log|π|\be\b/g, '')), `${p.id}：入力欄の案内 ${f.value.src}`);
 // 図と答えの照合：上で図の回路を動かしていない問題（文字式だけの答え）も、図に値を入れて動かし、答えと比べる
 { const P = new Map((await loadProblems()).map(p => [p.id, p])), seen = new Set();
   const ans = (id, i, s) => parseSpec(buildBody(P.get(id)).in).parts.flatMap(x => x.fields)[i].value.fn(s);
