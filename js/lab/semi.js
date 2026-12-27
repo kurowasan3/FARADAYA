@@ -1,7 +1,7 @@
 // 半導体の可視化：キャリアの統計・バンド構造・pn 接合・MOS 構造・キャリアの輸送
 import { Canvas, LinePlot, CH } from './plot.js';
 import { fmtSI } from './units.js';
-import { MAT, KB, Q, egOf, niOf, equilibrium, fermi, kronig, pn, pnPhi, mos } from './semiphys.js';
+import { MAT, KB, Q, egOf, niOf, equilibrium, fermi, kronig, kronigAt, pn, pnPhi, mos } from './semiphys.js';
 const sup = (n) => String(n).split('').map(c => '⁰¹²³⁴⁵⁶⁷⁸⁹'[+c] ?? '⁻').join('');
 export const sci = (v, d = 2) => { if (!Number.isFinite(v)) return '—'; if (v === 0) return '0'; const e = Math.floor(Math.log10(Math.abs(v)) + 1e-9); return Math.abs(e) < 3 ? String(+v.toPrecision(d + 1)) : `${(v / 10 ** e).toFixed(d)}×10${sup(e)}`; };
 const EL = '#3fd0ff', HO = '#ff7a5c', EF = '#ffd23f', TX = '#dcebed';
@@ -36,14 +36,14 @@ const conc = (v) => `${sci(v, 1)} cm⁻³`;
 const PAGES = {
   // ---------------------------------------------------------------- キャリアの統計
   stat(el) {
-    const [cb, ob] = layout(el, '<div class="plot" style="height:330px"></div><div class="plot" style="height:210px"></div>', '<p><b>見どころ</b>　伝導帯の電子の数は「状態の数 × 占有確率 f(E)」で決まります。不純物を増やすとフェルミ準位 E<sub>F</sub> がバンドの端へ動き、片方のキャリアが増えて、もう片方が減ります（pn = n<sub>i</sub>²）。下のグラフでは、温度が低いと不純物がイオン化しきらない<b>凍結領域</b>、室温付近の<b>飽和（出払い）領域</b>、高温の<b>真性領域</b>が見えます。</p><p class="muted small">有効状態密度・バンドギャップの温度変化は代表的な値（Varshni の式）、不純物準位は浅い準位1つで近似しています。</p>');
+    const [cb, ob] = layout(el, '<div class="plot" style="height:330px"></div><div class="plot" style="height:210px"></div>', '<p><b>見どころ</b>　伝導帯の電子の数は「状態の数 × 占有確率 f(E)」で決まります。不純物を増やすとフェルミ準位 E<sub>F</sub> がバンドの端へ動き、片方のキャリアが増えて、もう片方が減ります（pn = n<sub>i</sub>²。濃度がとても高いと、少しずれます）。下のグラフでは、温度が低いと不純物がイオン化しきらない<b>凍結領域</b>、室温付近の<b>飽和（出払い）領域</b>、高温の<b>真性領域</b>が見えます。</p><p class="muted small">有効状態密度・バンドギャップの温度変化は代表的な値（Varshni の式）、不純物準位は浅い準位1つで、高濃度で準位がバンドにつながって全部イオン化することは、滑らかな近似式で表しています。</p>');
     const c1 = new Canvas(el.querySelectorAll('.plot')[0], 'バンド図・占有確率・キャリア密度'), c2 = new LinePlot(el.querySelectorAll('.plot')[1], 'キャリア密度の温度変化'), R = rng(7), P = Array.from({ length: 60 }, () => [R(), R(), R()]);
     let r = null, t = 0;
     const S = controls(cb, [{ k: 'mat', label: '材料', opts: [['Si', 'Si'], ['Ge', 'Ge'], ['GaAs', 'GaAs']], v: 'Si' }, { k: 'ty', label: '不純物', opts: [['i', '真性'], ['n', 'n 型'], ['p', 'p 型']], v: 'n' }, { k: 'N', label: '不純物の濃度', min: 13, max: 19, step: 0.1, v: 16, fmt: v => conc(10 ** v) }, { k: 'T', label: '温度', min: 60, max: 700, step: 5, v: 300, fmt: v => `${v} K` }], () => run());
     const dop = () => [S.ty === 'n' ? 10 ** S.N : 0, S.ty === 'p' ? 10 ** S.N : 0];
     const run = () => {
       const [nd, na] = dop(); r = equilibrium(S.mat, S.T, nd, na); const kT = KB * S.T;
-      ob.innerHTML = out([['電子の密度 n', conc(r.n)], ['正孔の密度 p', conc(r.p)], ['真性キャリア密度 nᵢ', conc(r.ni)], ['バンドギャップ', `${r.Eg.toFixed(3)} eV（${MAT[S.mat].gap}）`], ['E<sub>C</sub> − E<sub>F</sub>', `${(r.Eg - r.Ef).toFixed(3)} eV`], ['不純物のイオン化率', S.ty === 'i' ? '—' : `${((S.ty === 'n' ? r.ndp / nd : r.nam / na) * 100).toFixed(1)} %`], ['kT', `${(kT * 1000).toFixed(1)} meV`]]);
+      ob.innerHTML = out([['電子の密度 n', conc(r.n)], ['正孔の密度 p', conc(r.p)], ['真性キャリア密度 nᵢ', conc(r.ni)], ['バンドギャップ', `${r.Eg.toFixed(3)} eV（${MAT[S.mat].gap}）`], ['E<sub>C</sub> − E<sub>F</sub>', `${(r.Eg - r.Ef).toFixed(3)} eV`], ['不純物のイオン化率', S.ty === 'i' ? '—' : `${((S.ty === 'n' ? r.ndp / nd : r.nam / na) * 100).toFixed(1)} %${r.merged ? '（準位がバンドにつながる濃度）' : ''}`], ['kT', `${(kT * 1000).toFixed(1)} meV`]]);
       const X = Array.from({ length: 90 }, (_, i) => 1.4 + i / 89 * 15), maj = X.map(x => { const q = equilibrium(S.mat, 1000 / x, nd, na); return Math.log10(S.ty === 'p' ? q.p : q.n); });
       c2.set({ x: X, xPlain: true, xName: '1000/T =', marks: [{ x: 1000 / S.T, label: `${S.T} K`, color: EF }], panes: [{ label: `log₁₀ ${S.ty === 'p' ? 'p' : 'n'}（cm⁻³）　横軸 1000/T（右ほど低温）`, plain: true, lo: 10, hi: 18, min: 6, series: [{ name: S.ty === 'p' ? 'log p' : 'log n', color: S.ty === 'p' ? HO : EL, y: maj }, { name: 'log nᵢ', color: '#8aa6ab', dash: true, y: X.map(x => Math.log10(niOf(MAT[S.mat], 1000 / x))) }] }] });
       c1.draw();
@@ -53,7 +53,7 @@ const PAGES = {
       g.fillStyle = 'rgb(63 208 255 / .13)'; g.fillRect(8, y(hi), wA, y(r.Eg) - y(hi)); g.fillStyle = 'rgb(255 122 92 / .13)'; g.fillRect(8, y(0), wA, y(lo) - y(0));
       for (const [E, n, c] of [[r.Eg, 'E_C', EL], [0, 'E_V', HO]]) { line(g, [[8, y(E)], [W - 8, y(E)]], c, 1.5); c1.text(n === 'E_C' ? 'Ec' : 'Ev', wA + 12, y(E) + (E ? -5 : 14), c); }
       line(g, [[8, y(r.Ef)], [xB + wB, y(r.Ef)]], EF, 1.8, [7, 5]); c1.text('EF', wA - 16, y(r.Ef) - 5, EF);
-      if (S.ty !== 'i') { const E = S.ty === 'n' ? r.Eg - MAT[S.mat].ed : MAT[S.mat].ed; line(g, [[14, y(E)], [wA, y(E)]], '#b79bff', 2, [4, 9]); }
+      if (S.ty !== 'i') { const E = S.ty === 'n' ? r.Eg - r.ed : r.ea; line(g, [[14, y(E)], [wA, y(E)]], '#b79bff', 2, [4, 9]); }
       const cnt = (v) => Math.max(0, Math.min(45, Math.round((Math.log10(Math.max(v, 1)) - 6) * 3.2)));
       for (const [n, up] of [[cnt(r.n), 1], [cnt(r.p), 0]]) for (let i = 0; i < n; i++) { const [a, b, c] = P[i], e = Math.min(0.4, -kT * Math.log(1 - b * 0.98) * 1.3 + 0.012), x = 14 + ((a + 0.05 * Math.sin(t * (1 + c * 2) + i)) % 1) * (wA - 14); dot(g, x, y(up ? r.Eg + e : -e), up); }
       // 占有確率
@@ -72,9 +72,9 @@ const PAGES = {
     const c = new Canvas(el.querySelector('.plot'), 'E–k 図'); let B = [];
     const S = controls(cb, [{ k: 'P', label: '障壁の強さ P', min: 0, max: 12, step: 0.1, v: 3, fmt: v => v.toFixed(1) }, { k: 'a', label: '格子定数 a', min: 3, max: 8, step: 0.1, v: 5, fmt: v => `${(v / 10).toFixed(2)} nm` }, { k: 'n', label: 'バンド', opts: [['0', '1'], ['1', '2'], ['2', '3']], v: '0' }, { k: 'k', label: '波数 k（π/a を 1 とする）', min: 0, max: 1, step: 0.01, v: 0.5, fmt: v => `${v.toFixed(2)} π/a` }, { k: 'z', label: '表示', opts: [['r', '還元ゾーン'], ['e', '拡張ゾーン']], v: 'r' }], () => run());
     const run = () => {
-      B = kronig(S.P, S.a, 4, 100); const b = B[+S.n], i = Math.round(S.k * 100), E = b[i][1], h = Math.PI / 100 / (S.a * 1e-10), ev = 1.602177e-19, hb = 1.054572e-34, g = (j) => b[j < 0 ? -j : j > 100 ? 200 - j : j][1] * ev;
-      const v = (g(i + 1) - g(i - 1)) / (2 * h) / hb, d2 = (g(i + 1) - 2 * g(i) + g(i - 1)) / (h * h), m = hb * hb / d2 / 9.10938e-31, top = (q) => Math.max(q[0][1], q[100][1]), bot = (q) => Math.min(q[0][1], q[100][1]);
-      ob.innerHTML = out([['エネルギー E', `${E.toFixed(3)} eV`], ['群速度 v = (1/ħ)dE/dk', `${sci(v, 2)} m/s`], ['有効質量 m*/m', Math.abs(m) > 100 ? '変曲点の近く（非常に大きい）' : `${m.toFixed(3)}${m < 0 ? '（負：バンドの上側）' : ''}`], ['第1ギャップ', `${(bot(B[1]) - top(B[0])).toFixed(3)} eV`], ['第2ギャップ', `${(bot(B[2]) - top(B[1])).toFixed(3)} eV`], ['第1バンドの幅', `${(top(B[0]) - bot(B[0])).toFixed(3)} eV`]]); c.draw();
+      B = kronig(S.P, S.a, 4, 100); const { E, v: v0, m } = kronigAt(S.P, S.a, +S.n, S.k), v = (S.z === 'e' && S.n === '1' ? -v0 : v0) || 0,   // 拡張ゾーンの右側では、第2バンドは還元ゾーンの −k の側にあたる
+        top = (q) => Math.max(q[0][1], q[100][1]), bot = (q) => Math.min(q[0][1], q[100][1]);
+      ob.innerHTML = out([['エネルギー E', `${E.toFixed(3)} eV`], ['群速度 v = (1/ħ)dE/dk', `${sci(v, 2).replace(/^-/, '−')} m/s`], ['有効質量 m*/m', Math.abs(m) > 100 ? '変曲点の近く（非常に大きい）' : `${m.toFixed(3).replace('-', '−')}${m < 0 ? '（負：バンドの上側）' : ''}`], ['第1ギャップ', `${(bot(B[1]) - top(B[0])).toFixed(3)} eV`], ['第2ギャップ', `${(bot(B[2]) - top(B[1])).toFixed(3)} eV`], ['第1バンドの幅', `${(top(B[0]) - bot(B[0])).toFixed(3)} eV`]]); c.draw();
     };
     c.draw = () => {
       if (!B.length || !c.W) return; const g = c.begin(), { W, H } = c, L = 50, Rr = 12, ext = S.z === 'e', km = ext ? 3 : 1, Em = Math.max(B[2][0][1], B[2][100][1]) * 1.06, x = (k) => L + (k / Math.PI + km) / (2 * km) * (W - L - Rr), y = (E) => H - 24 - E / Em * (H - 34);
@@ -93,7 +93,7 @@ const PAGES = {
     const [cb, ob] = layout(el, '<div class="plot" style="height:300px"></div><div class="plot" style="height:250px"></div>', '<p><b>見どころ</b>　接合の近くではキャリアが拡散して去り、イオンだけが残った<b>空乏層</b>ができます。順方向の電圧をかけると障壁が低くなり、乗り越える多数キャリアが指数関数で増えます。逆方向では障壁が高く、空乏層が広がって、電流はほとんど流れません。濃度の低い側へ、空乏層が広く伸びることも見てください。</p><p class="muted small">シリコン・300 K、階段接合の空乏近似。少数キャリアの拡散長は 10 μm として電流を計算しています（高注入・降伏・直列抵抗は含みません）。粒の動きは、しくみを示す模式的なものです。</p>');
     const [p1, p2] = el.querySelectorAll('.plot'), c1 = new Canvas(p1, 'pn 接合のバンド図'), c2 = new Canvas(p2, '電荷・電界・キャリア密度'); let r = null, t = 0; const R = rng(11), E = Array.from({ length: 26 }, () => ({ u: R(), e: R(), s: 0.5 + R() })), Ho = Array.from({ length: 26 }, () => ({ u: R(), e: R(), s: 0.5 + R() })), fly = [];
     const S = controls(cb, [{ k: 'V', label: 'かける電圧 V', min: -5, max: 0.7, step: 0.01, v: 0, fmt: v => `${v.toFixed(2).replace('-', '−')} V${v > 0 ? '（順）' : v < 0 ? '（逆）' : ''}` }, { k: 'na', label: 'p 側の濃度 N<sub>A</sub>'.replace(/<[^>]+>/g, ''), min: 15, max: 18, step: 0.1, v: 16.5, fmt: v => conc(10 ** v) }, { k: 'nd', label: 'n 側の濃度 ND', min: 15, max: 18, step: 0.1, v: 16, fmt: v => conc(10 ** v) }, { k: 'g', label: '下のグラフ', opts: [['q', '電荷・電界'], ['c', 'キャリア密度']], v: 'q' }], () => run());
-    const run = () => { const na = 10 ** S.na, nd = 10 ** S.nd; r = pn('Si', 300, na, nd, S.V); ob.innerHTML = out([['拡散電位 V<sub>bi</sub>', `${r.vbi.toFixed(3)} V`], ['障壁の高さ', `${Math.max(0, r.vbi - S.V).toFixed(3)} eV`], ['空乏層の幅 W', `${(r.w * 1e7).toFixed(0)} nm（p 側 ${(r.xp * 1e7).toFixed(0)}・n 側 ${(r.xn * 1e7).toFixed(0)}）`], ['最大の電界', `${sci(r.emax, 2)} V/cm`], ['接合容量', `${fmtSI(r.cj, 'F')}/cm²`], ['電流密度 J', `${fmtSI(r.j, 'A')}/cm²`]]); c1.draw(); c2.draw(); };
+    const run = () => { const na = 10 ** S.na, nd = 10 ** S.nd; r = pn('Si', 300, na, nd, S.V); ob.innerHTML = out([['拡散電位 V<sub>bi</sub>', `${r.vbi.toFixed(3)} V`], ['障壁の高さ', `${Math.max(0, r.vbi - S.V).toFixed(3)} eV`], ['空乏層の幅 W', r.over ? '—' : `${(r.w * 1e7).toFixed(0)} nm（p 側 ${(r.xp * 1e7).toFixed(0)}・n 側 ${(r.xn * 1e7).toFixed(0)}）`], ['最大の電界', r.over ? '—' : `${sci(r.emax, 2)} V/cm`], ['接合容量', r.over ? '—' : `${fmtSI(r.cj, 'F')}/cm²`], ['電流密度 J', r.over ? '—' : `${fmtSI(r.j, 'A')}/cm²`]]) + (r.over ? '<p class="muted small">電圧が拡散電位に達し、障壁がほとんど残っていません。空乏近似も電流の式も使えないので、値を出していません。実際の電流は、中性領域の抵抗で決まります。</p>' : r.inj > 0.1 ? '<p class="muted small">注入されたキャリアが多く（高注入）、実際の電流はこの値より小さくなります。</p>' : ''); c1.draw(); c2.draw(); };
     const span = () => 1.25e-4 * Math.max(0.25, Math.min(3, r.w / 6e-5));
     c1.draw = () => {
       if (!r || !c1.W) return; const g = c1.begin(), { W, H } = c1, na = 10 ** S.na, nd = 10 ** S.nd, Sx = span(), x = (u) => W / 2 + u / Sx * W / 2, Eg = egOf(MAT.Si, 300), vt = r.vt, lo = -r.vbi - 5.2 * (S.V < -1 ? Math.min(1, -S.V / 5) : 0) - 0.4, hi = Eg + 0.35, y = (e) => H - 22 - (e - lo) / (hi - lo) * (H - 32);
@@ -112,13 +112,13 @@ const PAGES = {
       if (S.g === 'q') {
         const h = H / 2, m = Math.max(na, nd), z1 = h * 0.5, z2 = h + 14; line(g, [[0, z1], [W, z1]], '#31525a', 1); const a = h * 0.36; g.fillStyle = 'rgb(255 122 92 / .5)'; g.fillRect(x(-r.xp), z1, x(0) - x(-r.xp), a * na / m); g.fillStyle = 'rgb(63 208 255 / .5)'; g.fillRect(x(0), z1 - a * nd / m, x(r.xn) - x(0), a * nd / m);
         c2.text('電荷密度 ρ（＋：ドナーイオン、−：アクセプタイオン）', 8, 14, TX); c2.text('−', x(-r.xp / 2), z1 + 12, TX, 'center'); c2.text('＋', x(r.xn / 2), z1 - 4, TX, 'center');
-        line(g, [[0, z2], [W, z2]], '#31525a', 1); const b = h - 34, q = Math.min(1, r.emax / 3e5); line(g, [[0, z2], [x(-r.xp), z2], [x(0), z2 + b * q], [x(r.xn), z2], [W, z2]], '#6bea7a', 2.4); c2.text(`電界 E（n → p の向き）　最大 ${sci(r.emax, 1)} V/cm`, 8, H - 8, '#6bea7a');
+        line(g, [[0, z2], [W, z2]], '#31525a', 1); const b = h - 34, fs = [1e4, 3e4, 1e5, 3e5, 1e6, 3e6].find(v => v >= r.emax) || 1e7, q = r.over ? 0 : r.emax / fs; line(g, [[0, z2], [x(-r.xp), z2], [x(0), z2 + b * q], [x(r.xn), z2], [W, z2]], '#6bea7a', 2.4); c2.text(`電界 E（n → p の向き）　${r.over ? '' : `最大 ${sci(r.emax, 1)} V/cm`}`, 8, H - 8, '#6bea7a');
       } else {
         const L0 = 40, lo = 2, hi = 19, y = (v) => H - 18 - (Math.log10(Math.max(v, 1e-9)) - lo) / (hi - lo) * (H - 28), X = Array.from({ length: 161 }, (_, i) => -Sx + 2 * Sx * i / 160); for (let e = 4; e <= 18; e += 2) { line(g, [[L0, y(10 ** e)], [W, y(10 ** e)]], '#17353b', 1); c2.text(`10${sup(e)}`, L0 - 4, y(10 ** e) + 4, '#9fb9bd', 'right'); }
         const ex = Math.exp(S.V / r.vt), Lx = 1e-3, ni2 = r.ni ** 2; const n = (u) => (u <= -r.xp ? ni2 / na * (1 + (ex - 1) * Math.exp((u + r.xp) / Lx)) : u >= r.xn ? nd : nd * Math.exp(-(r.u - pnPhi(r, na, nd, u)) / r.vt)), p = (u) => (u >= r.xn ? ni2 / nd * (1 + (ex - 1) * Math.exp(-(u - r.xn) / Lx)) : u <= -r.xp ? na : na * Math.exp(-pnPhi(r, na, nd, u) / r.vt));
         g.save(); g.beginPath(); g.rect(L0, 0, W, H - 16); g.clip(); line(g, X.map(u => [x(u), y(n(u))]), EL, 2.4); line(g, X.map(u => [x(u), y(p(u))]), HO, 2.4); g.restore(); c2.text('電子 n', W - 8, 14, EL, 'right'); c2.text('正孔 p', L0 + 6, 14, HO);
       }
-      c2.text(`図の幅 ${(2 * Sx * 1e4).toFixed(2)} μm`, W - 8, H - 5, '#9fb9bd', 'right');
+      c2.text(`図の幅 ${(2 * Sx * 1e4).toFixed(2)} μm`, W - 8, S.g === 'q' ? H - 24 : H - 5, '#9fb9bd', 'right');
     };
     run(); return { destroy() { c1.destroy(); c2.destroy(); }, frame(dt) {
       t += dt; for (const a of [E, Ho]) for (const p of a) { p.u += (R() - 0.5) * 0.06 * p.s; p.e += (R() - 0.5) * 0.12; p.u = Math.min(1, Math.max(0, p.u)); p.e = Math.min(1, Math.max(0, p.e)); }
@@ -172,10 +172,10 @@ const PAGES = {
     c2.draw = () => {
       if (!c2.W) return; const g = c2.begin(), { W, H } = c2, x = (u) => 10 + u / LEN * (W - 20), h = H * 0.62, m = mu(), d = D(), tau = 10 ** S.tau * 1e-6, s0 = 0.02, sg = Math.sqrt(s0 * s0 + 2 * d * t), amp = s0 / sg * Math.exp(-t / tau), bins = new Array(80).fill(0); for (const p of P) { const k = Math.floor(p.x / LEN * 80); if (k >= 0 && k < 80) bins[k]++; } const pk = 500 * (LEN / 80) / (Math.sqrt(2 * Math.PI) * s0);
       g.fillStyle = 'rgb(255 122 92 / .35)'; bins.forEach((v, k) => { const q = Math.min(1.15, v / pk) * (h - 24); g.fillRect(x(k / 80 * LEN) + 1, h - q, (W - 20) / 80 - 1, q); }); line(g, Array.from({ length: 201 }, (_, i) => { const u = i / 200 * LEN; return [x(u), h - amp * Math.exp(-((u - X0 - m * S.E * t) ** 2) / (2 * sg * sg)) * (h - 24)]; }), '#ffb199', 2.2); line(g, [[10, h], [W - 10, h]], '#31525a', 1); c2.text('正孔の密度 p(x)（棒：粒、線：理論）', 12, 14, TX); for (let i = 0; i <= 10; i += 2) c2.text(`${i / 10} cm`, x(i / 10), h + 13, '#9fb9bd', i === 0 ? 'left' : i === 10 ? 'right' : 'center');
-      const tm = Math.max(1e-6, S.E ? 1.9 * (XD - X0) / (m * S.E) : 3e-4); line(g, [[10, H - 8], [W - 10, H - 8]], '#31525a', 1); const mx = Math.max(1e-9, ...det.map(q => q[1])); line(g, det.filter(q => q[0] < tm).map(([a, v]) => [10 + a / tm * (W - 20), H - 8 - v / mx * (H - h - 36)]), '#6bea7a', 2); c2.text(`検出器の信号（横軸は時刻、右端 ${fmtSI(tm, 's')}）`, 12, h + 28, '#6bea7a');
+      const tm = Math.max(1e-6, S.E ? 1.9 * (XD - X0) / (m * S.E) : 3e-4); line(g, [[10, H - 8], [W - 10, H - 8]], '#31525a', 1); const mx = Math.max(1e-300, ...det.map(q => q[1])); line(g, det.filter(q => q[0] < tm).map(([a, v]) => [10 + a / tm * (W - 20), H - 8 - (mx > 1e-9 ? v / mx : 0) * (H - h - 36)]), '#6bea7a', 2); c2.text(`検出器の信号（横軸は時刻、右端 ${fmtSI(tm, 's')}${mx > 1e-9 ? `・最大は初めの密度の ${sci(mx, 1)} 倍` : ''}）`, 12, h + 28, '#6bea7a');
     };
     reset(); info(); return { destroy() { c1.destroy(); c2.destroy(); }, frame(dt) {
-      if (play) { const m = mu(), d = D(), tau = 10 ** S.tau * 1e-6, T1 = S.E ? Math.min(1.9 * (XD - X0) / (m * S.E), 1e-3) : 3e-4, h = T1 / 8 * dt; t += h; const s = Math.sqrt(2 * d * h), k = Math.exp(-h / tau); P = P.filter(() => R() < k); if (t === h) for (const p of P) p.x += 0.02 * gauss(); for (const p of P) { p.x += m * S.E * h + s * gauss(); p.y = Math.min(1, Math.max(0, p.y + 0.03 * gauss())); } const sg = Math.sqrt(4e-4 + 2 * d * t); det.push([t, 0.02 / sg * Math.exp(-t / tau) * Math.exp(-((XD - X0 - m * S.E * t) ** 2) / (2 * sg * sg))]); if (t > T1 * 1.15 || !P.length) reset(); }
+      if (play) { const m = mu(), d = D(), tau = 10 ** S.tau * 1e-6, T1 = S.E ? 1.9 * (XD - X0) / (m * S.E) : 3e-4, h = T1 / 8 * dt; t += h; const s = Math.sqrt(2 * d * h), k = Math.exp(-h / tau); P = P.filter(() => R() < k); if (t === h) for (const p of P) p.x += 0.02 * gauss(); for (const p of P) { p.x += m * S.E * h + s * gauss(); p.y = Math.min(1, Math.max(0, p.y + 0.03 * gauss())); } const sg = Math.sqrt(4e-4 + 2 * d * t); det.push([t, 0.02 / sg * Math.exp(-t / tau) * Math.exp(-((XD - X0 - m * S.E * t) ** 2) / (2 * sg * sg))]); if (t > T1 * 1.15 || !P.length) reset(); }
       c1.draw(); c2.draw();
     } };
   },
