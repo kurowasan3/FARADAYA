@@ -38,6 +38,8 @@ for (const p of await loadProblems()) {
   if (c.routh) { const stable = (K) => { let x = [1, 0, 0]; const h = 2e-3; let m1 = 0, m2 = 0; for (let i = 0; i < 100000; i++) { const f = (y) => [y[1], y[2], -3 * y[2] - 2 * y[1] - K * y[0]], a = f(x), b = f(x.map((v, j) => v + h / 2 * a[j])); x = x.map((v, j) => v + h * b[j]); if (i > 20000 && i < 30000) m1 = Math.max(m1, Math.abs(x[0])); if (i > 90000) m2 = Math.max(m2, Math.abs(x[0])); } return m2 < m1; }; for (const [K, v] of [[5.5, true], [6.5, false]]) { k++; ok(stable(K) === v && fields[0].cond.test({ K }) === v, `${p.id}：K=${K}`); } k++; ok(near(fields[1].value.fn({}), Math.sqrt(2)), p.id); }
   if (!k) unchecked.push(p.id);
 }
+// 誤答の選択肢が、正解と同じ値（別の書き方）になっていないこと
+for (const p of await loadProblems()) { const F = parseSpec(buildBody(p).in).parts.flatMap(x => x.fields); p.a.forEach((a, i) => { for (const d of a[2] || []) ok(checkField(F[i], { mode: 'plain', text: d }).ok === false, `${p.id} (${i + 1})：誤答 ${d} が正解になる`); }); }
 // 図と答えの照合：上で図の回路を動かしていない問題（文字式だけの答え）も、図に値を入れて動かし、答えと比べる
 { const P = new Map((await loadProblems()).map(p => [p.id, p])), seen = new Set();
   const ans = (id, i, s) => parseSpec(buildBody(P.get(id)).in).parts.flatMap(x => x.fields)[i].value.fn(s);
