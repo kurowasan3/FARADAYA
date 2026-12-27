@@ -15,18 +15,41 @@ export class Canvas {
 // 1-2-5 の目盛りで見やすい範囲に
 export const autoScale = (lo, hi, div = 8) => { if (!(hi > lo)) { const m = Math.abs(lo) || 1; lo -= m / 2; hi += m / 2; } const per = nice125((hi - lo) / (div - 1)); const mid = Math.round((hi + lo) / 2 / per) * per; return { per, mid }; };
 
+// 波形が中央の高さを下から上へ横切る時刻。振れ幅の 10 % 下から 10 % 上まで抜けたときだけ数える（小さな速い揺れを数えない）
+export function risings(t, y, i0, i1, lo, hi) {
+  const lv = (lo + hi) / 2, hy = (hi - lo) * 0.1, out = []; if (!(hi - lo > 1e-9 * (1 + Math.abs(hi)))) return out;
+  let armed = false, x = NaN;
+  for (let i = i0; i <= i1; i++) {
+    if (i > i0 && y[i - 1] < lv && y[i] >= lv) x = t[i - 1] + (t[i] - t[i - 1]) * (lv - y[i - 1]) / (y[i] - y[i - 1]);
+    if (y[i] < lv - hy) { armed = true; x = NaN; } else if (armed && y[i] >= lv + hy) { if (Number.isFinite(x)) out.push(x); armed = false; }
+  }
+  return out;
+}
+// くり返しの周期。up：立ち上がりの時刻、at：時刻 → 値、end：波形の終わり。{ T, a, b }（a〜b が整数周期）か null
+//   1周期に何回も横切る波形があるので、「ずらすと重なる」いちばん短い間隔を選ぶ。重ならないとき（減衰など）は、間隔がそろっていれば周期とみなす
+export function periodOf(up, at, end, pp) {
+  const n = up.length - 1; if (n < 1) return null;
+  const cut = (m) => { const k = Math.floor(n / m); return { T: (up[k * m] - up[0]) / k, a: up[0], b: up[k * m] }; };
+  for (let m = 1; m <= n && m <= 40; m++) {
+    const c = cut(m), L = end - up[0] - c.T; if (L < 0.2 * c.T) break;
+    let e = 0; for (let i = 0; i < 200; i++) { const x = up[0] + L * (i + 0.5) / 200; e += Math.abs(at(x + c.T) - at(x)) / 200; }
+    if (e < 0.02 * pp) return c;
+  }
+  const c = cut(1); for (let i = 1; i <= n; i++) if (Math.abs(up[i] - up[i - 1] - c.T) > 0.05 * c.T) return null;
+  return c;
+}
+
 export class Scope extends Canvas {
   constructor(host) { super(host, 'オシロスコープの波形'); this.ch = []; this.t = []; this.win = 0.01; this.mode = 'yt'; this.trig = true; this.frozen = false; }
   // ch: [{ name, unit, y: [], per, mid, auto }]
   setData(t, ch) { this.t = t; this.ch = ch; }
-  // 表示する区間 [t0, t0+win] の始まり。トリガ：CH1 が平均を下から上へ横切る、いちばん新しい点
+  // 表示する区間 [t0, t0+win] の始まり。トリガ：CH1 が振れ幅の中央を下から上へ横切る、いちばん新しい点
   startT() {
     const { t, ch, win } = this, end = t[t.length - 1] ?? 0; if (end <= win) return 0;
     if (this.trig && ch[0] && ch[0].y.length > 10) {
       const y = ch[0].y; let lo = Infinity, hi = -Infinity; const i0 = this.idx(end - 2 * win);
       for (let i = i0; i < y.length; i++) { if (y[i] < lo) lo = y[i]; if (y[i] > hi) hi = y[i]; }
-      const lv = (lo + hi) / 2;
-      if (hi - lo > 1e-9 * (1 + Math.abs(hi))) for (let i = this.idx(end - win); i > Math.max(1, i0); i--) if (y[i - 1] < lv && y[i] >= lv) return t[i - 1] + (t[i] - t[i - 1]) * (lv - y[i - 1]) / (y[i] - y[i - 1]);
+      const up = risings(t, y, i0, y.length - 1, lo, hi); for (let i = up.length - 1; i >= 0; i--) if (up[i] <= end - win) return up[i];
     }
     return end - win;
   }
@@ -55,15 +78,21 @@ export class Scope extends Canvas {
     this.text(`${fmtSI(win / 10, 's')}/div`, W - 5, H - 5, '#9fb9bd', 'right'); this.text(`t = ${fmtSI(t0, 's')} 〜`, 5, H - 5);
     if (this.cursor && t.length) { const x = Math.min(X0 + w, Math.max(X0, this.cursor[0])), tt = t0 + (x - X0) / w * win, i = Math.min(t.length - 1, this.idx(tt)); g.strokeStyle = '#86a7ad'; g.setLineDash([3, 3]); g.beginPath(); g.moveTo(x, top); g.lineTo(x, bot); g.stroke(); g.setLineDash([]); this.box([[`t = ${fmtSI(tt, 's')}`], ...ch.map((c, k) => [`${c.name} ${fmtSI(c.y[i], c.unit)}`, CH[k]])], x, this.cursor[1]); }
   }
-  // 画面に出ている区間の測定値
+  at(y, x) { const { t } = this, i = Math.max(1, this.idx(x)); return y[i - 1] + (y[i] - y[i - 1]) * Math.min(1, Math.max(0, (x - t[i - 1]) / (t[i] - t[i - 1] || 1))); }
+  // 時刻 a〜b を、間を直線とみなして足し合わせる。f(時刻, 値, 時刻, 値, 幅)
+  sum(y, a, b, f) { const { t } = this; let i = this.idx(a), x = a, v = this.at(y, a), s = 0; while (x < b) { while (t[i] <= x && i < t.length - 1) i++; const e = t[i] > x && t[i] < b ? t[i] : b, w = e === t[i] ? y[i] : this.at(y, b); s += f(x, v, e, w, e - x); x = e; v = w; } return s; }
+  // 画面に出ている区間の測定値。周期 T がわかれば整数周期分、わからなければ（T: null）画面の範囲の平均・実効値
   measure(c) {
-    const t0 = this.t0 || 0, i0 = this.idx(t0), i1 = Math.min(this.t.length - 1, this.idx(t0 + this.win)); if (i1 - i0 < 3) return null;
-    const { t } = this, y = c.y, [lo, hi] = this.range(i0, i1, y), lv = (lo + hi) / 2, up = [];
-    if (hi - lo > 1e-9 * (1 + Math.abs(hi))) for (let i = i0 + 1; i <= i1; i++) if (y[i - 1] < lv && y[i] >= lv) up.push([i, t[i - 1] + (t[i] - t[i - 1]) * (lv - y[i - 1]) / (y[i] - y[i - 1])]);
-    // 整数周期があれば、その区間で平均・実効値を出す
-    const a = up.length > 1 ? up[0][0] : i0, b = up.length > 1 ? up[up.length - 1][0] : i1; let s = 0, q = 0, T = 0;
-    for (let i = a + 1; i <= b; i++) { const dt = t[i] - t[i - 1]; s += (y[i] + y[i - 1]) / 2 * dt; q += (y[i] ** 2 + y[i - 1] ** 2) / 2 * dt; T += dt; }
-    return { lo, hi, pp: hi - lo, mean: s / T, rms: Math.sqrt(q / T), f: up.length > 1 ? (up.length - 1) / (up[up.length - 1][1] - up[0][1]) : null };
+    const { t } = this, y = c.y, t0 = this.t0 || 0, i0 = this.idx(t0), i1 = Math.min(t.length - 1, this.idx(t0 + this.win)); if (i1 - i0 < 3) return null;
+    const [lo, hi] = this.range(i0, i1, y), end = Math.min(t[i1], t0 + this.win), h = t[i1] - t[i1 - 1];
+    const up = risings(t, y, this.idx(t0 - this.win / 2), i1, lo, hi).filter(x => x >= t0 - h), p = periodOf(up, (x) => this.at(y, x), end, hi - lo), a = p ? p.a : t[i0], b = p ? p.b : end;
+    return { lo, hi, pp: hi - lo, a, b, T: p ? p.T : null, f: p ? 1 / p.T : null, mean: this.sum(y, a, b, (x, v, e, w, d) => (v + w) / 2 * d) / (b - a), rms: Math.sqrt(this.sum(y, a, b, (x, v, e, w, d) => (v * v + v * w + w * w) / 3 * d) / (b - a)) };
+  }
+  // c の基本波の、c0 に対する位相 [°]（正が進み）。周波数が違う・周期がわからないときは null
+  phase(c0, c, m0, m) {
+    if (!m0 || !m || !m0.T || !m.T || Math.abs(m.T / m0.T - 1) > 0.01) return null;
+    const w = 2 * Math.PI / m0.T, { a, b } = m0, k = 2 / (b - a), arg = (y, mean, pp) => { const re = k * this.sum(y, a, b, (x, v, e, u, d) => ((v - mean) * Math.cos(w * (x - a)) + (u - mean) * Math.cos(w * (e - a))) / 2 * d), im = -k * this.sum(y, a, b, (x, v, e, u, d) => ((v - mean) * Math.sin(w * (x - a)) + (u - mean) * Math.sin(w * (e - a))) / 2 * d); return Math.hypot(re, im) > 0.05 * pp ? Math.atan2(im, re) : NaN; };
+    let d = (arg(c.y, m.mean, m.pp) - arg(c0.y, m0.mean, m0.pp)) * 180 / Math.PI; if (!Number.isFinite(d)) return null; d = ((d + 540) % 360) - 180; return d < -179.95 ? 180 : d;
   }
 }
 

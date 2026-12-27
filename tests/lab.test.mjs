@@ -1,5 +1,6 @@
 // 実験室の計算：回路エンジン・論理回路・半導体の式を、手で求めた理論値と比べる
 import { Circuit, linspace, logspace, spectrum, scopeSpectrum, SimError, bodeSummary } from '../js/lab/engine.js';
+import { Scope } from '../js/lab/plot.js';
 import { buildAnalog, analyzeNet, wireFlow } from '../js/lab/net.js';
 import { Logic, truthTable, minimize, sopTeX, X } from '../js/lab/logic.js';
 import { LIB, docFrom, libById } from '../js/lab/library.js';
@@ -73,6 +74,16 @@ for (const cyc of [2.5, 5, 5.125, 7.13, 39, 45, 100, 240, 300, 500, 600]) {
   const z = [...Array.from({ length: 1000 }, (_, i) => i * 1e-3), ...Array.from({ length: 1000 }, (_, i) => 1 + i * 1e-4)], s = scopeSpectrum(z, [z.map(x => Math.sin(2 * Math.PI * 200 * x))]); near(s.peaks[0][0].f, 200, '横軸を変えて刻みが混ざっても、そろった区間だけを使う', 5e-3); ok(scopeSpectrum(t.slice(0, 100), [t.slice(0, 100)]) === null, '短すぎる波形は計算しない'); }
 { let e = 0, seen = 0; for (let c = 0.7; c < 12; c += 0.13) for (const ph of [0, 1, 2]) { const t = Array.from({ length: 1100 }, (_, i) => i / 1024), q = scopeSpectrum(t, [t.map(x => Math.sin(2 * Math.PI * c * x + ph))]).peaks[0][0]; if (!q) continue; if (q.rough) seen++; else e = Math.max(e, Math.abs(q.a - 1), Math.abs(q.f / c - 1)); } ok(e < 0.02, `「約」の付かない山のずれは 2 % 以内：${e}`); ok(seen > 0, '周期が足りない山には「約」が付く'); }
 { const f = (T) => { const t = Array.from({ length: 1100 }, (_, i) => i * T / 1024), P = scopeSpectrum(t, [t.map(x => 0.5 + [1, 2, 3, 4, 5].reduce((a, k) => a + Math.sin(2 * Math.PI * 50 * k * x + k) / k, 0))]).peaks[0]; return P; }; ok(f(0.05).filter(q => q.a > 0.1).every(q => q.rough), '分解能の 2.5 倍しか離れていない高調波は「約」'); const P = f(0.21).slice(0, 5); ok(P.every(q => !q.rough), '離れていれば「約」は付かない'); P.forEach((q, i) => { near(q.f, 50 * (i + 1), '高調波の周波数', 5e-3); near(q.a, 1 / (i + 1), '高調波の振幅', 2e-2); }); }
+// ---- オシロの測定値：画面と同じ手順（トリガ → 画面の範囲 → 測定）で、理論値と比べる
+{ const mk = (win, ppw, ...f) => { const s = Object.create(Scope.prototype), t = Array.from({ length: Math.round(2.3 * ppw) }, (_, i) => i * win / ppw); Object.assign(s, { trig: true, win, t, ch: f.map(g => ({ y: t.map(g) })) }); s.t0 = s.startT(); return s; }, S = (f, a = 0) => (x) => Math.sin(2 * Math.PI * f * x + a);
+  const chk = (name, s, f, mean, rms, tol = 3e-3) => { const m = s.measure(s.ch[0]); if (f == null) ok(m.f === null, `${name}：周波数は出さない ${m.f}`); else { near(m.f, f, `${name}：周波数`, tol); near(m.mean + 1, mean + 1, `${name}：平均`, tol); near(m.rms, rms, `${name}：実効値`, tol); } };
+  for (const c of [1.1, 1.7, 2.3, 5, 5.3, 40, 200]) chk(`正弦波 ${c} 周期`, mk(1, Math.max(1000, 100 * c), S(c)), c, 0, Math.SQRT1_2);
+  chk('1周期に満たない', mk(1, 1000, S(0.8)), null);
+  chk('第3高調波', mk(1, 1000, x => S(5)(x) + 0.5 * S(15)(x)), 5, 0, Math.sqrt(0.625)); chk('1周期に何度も横切る', mk(1, 1000, x => S(5)(x) + 0.9 * S(35)(x)), 5, 0, Math.sqrt(0.905)); chk('小さな速い揺れ', mk(1, 4000, x => S(5)(x) + 0.1 * S(175)(x)), 5, 0, Math.sqrt(0.505), 1e-2);
+  chk('10 % のパルス', mk(1, 1000, x => ((x * 5 + 1e-6) % 1 < 0.1 ? 1 : 0)), 5, 0.1, Math.sqrt(0.1), 1e-2); chk('方形波', mk(1, 1000, x => ((x * 5.3) % 1 < 0.5 ? 1 : -1)), 5.3, 0, 1, 5e-3); chk('大きな直流に小さな交流', mk(1, 1000, x => 5 + 1e-3 * S(5)(x)), 5, 5, 5); chk('直流', mk(1, 1000, () => 5), null); chk('指数関数', mk(1, 1000, x => 1 - Math.exp(-x)), null);
+  { const s = mk(1, 1000, x => Math.exp(-x) * S(5)(x)); near(s.measure(s.ch[0]).f, 5, '減衰振動の周波数', 1e-2); }
+  for (const d of [-170, -90, -45, 0, 30, 90, 179]) for (const c of [1.7, 5.3]) { const s = mk(1, 1000, S(c), x => 2 + 0.3 * S(c, d * Math.PI / 180)(x)), m = s.ch.map(z => s.measure(z)); if (m[1].T) ok(Math.abs(s.phase(s.ch[0], s.ch[1], m[0], m[1]) - d) < 0.3, `位相差 ${d}°・${c} 周期：${s.phase(s.ch[0], s.ch[1], m[0], m[1])}`); else ok(c < 2, `位相差 ${d}°・${c} 周期が出ない`); }
+  { const s = mk(1, 1000, S(5), S(7)), m = s.ch.map(z => s.measure(z)); ok(s.phase(s.ch[0], s.ch[1], m[0], m[1]) === null, '周波数が違えば位相差は出さない'); } }
 // ---- 解けない回路は、わかる言葉で知らせる
 { const b = buildAnalog(docFrom('V1 V 0 2 1 v=5; V2 V 6 2 1 v=3; G1 GND 0 4 | 0 0 6 0; 0 4 6 4')); let m = ''; try { new Circuit(b.els, b.nn).start(); } catch (e) { m = e instanceof SimError ? e.message : 'x'; } ok(/電圧源/.test(m), '電圧源どうしの並列'); ok(/短絡/.test(buildAnalog(docFrom('V1 V 2 0 0 v=5; G1 GND 0 0 | 0 0 4 0')).warn.join()), '短絡の知らせ'); ok(/GND がない/.test(buildAnalog(docFrom('V1 V 2 0 0; R1 R 2 2 0 | 0 0 0 2; 4 0 4 2')).warn.join()), 'GND がないとき'); }
 { const A = analyzeNet(docFrom('R1 R 2 0 0; R2 R 2 4 0 | 0 0 4 4; 0 2 4 2')); ok(A.netOf[A.at(0, 2)] !== A.netOf[A.at(0, 0)], '交わるだけの配線はつながらない'); }
