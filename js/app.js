@@ -36,7 +36,7 @@ import {
 import { techMastery, techCandidates, masterChecklist, makeCtx, transferTargets, transferWhy, MASTER, STATUS, TRANSFER, TRANSFER_KIND } from './mastery.js';
 import { currentView, archivedOf, logTag, statTag, currentStat, isCurrentLog } from './revisions.js';
 
-const VERSION = '0.1.7';
+const VERSION = '0.1.8';
 const KEY = 'faradaya.v1';
 let sync = null, syncApplying = false, syncStatus = null;   // アカウントと同期（initSync で用意）
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -321,20 +321,21 @@ function mountGraph(host, exprs, { view: bounds, sliders, sketch = false, hidden
   return g;
 }
 
+const fmtParam = (x) => (x && Math.abs(x) < 1e-3 ? (+x.toPrecision(3)).toExponential() : String(+x.toPrecision(4)));   // 入力欄に収まる長さ
 function renderSliders(box, g, onChange = null) {
   const names = g.paramNames();
   box.innerHTML = names.map(n => {
-    const v = g.params[n];
+    const v = g.params[n], a = Math.abs(v), R = v && (a > 10 || a < 0.1) ? +(10 ** Math.floor(Math.log10(a) + 1 + 1e-9)).toPrecision(3) : 10;   // 1e-6 や 4700 も動かせる範囲にする
     return `<div class="slider" data-p="${esc(n)}">
       <span class="name">${esc(n)}</span>
-      <input type="range" min="-10" max="10" step="0.05" value="${v}" aria-label="${esc(n)} の値">
-      <input type="number" step="0.1" value="${+v.toFixed(2)}" aria-label="${esc(n)} の値">
+      <input type="range" min="${-R}" max="${R}" step="${+(R / 200).toPrecision(3)}" value="${v}" aria-label="${esc(n)} の値">
+      <input type="number" step="any" value="${fmtParam(v)}" aria-label="${esc(n)} の値">
     </div>`;
   }).join('');
   $$('.slider', box).forEach(row => {
     const n = row.dataset.p;
     const [range, num] = $$('input', row);
-    range.addEventListener('input', () => { g.setParam(n, +range.value); num.value = (+range.value).toFixed(2); onChange && refreshNotes(); });
+    range.addEventListener('input', () => { g.setParam(n, +range.value); num.value = fmtParam(+range.value); onChange && refreshNotes(); });
     num.addEventListener('change', () => {
       const v = parseFloat(num.value); if (!Number.isFinite(v)) return;
       if (v > +range.max) range.max = Math.ceil(v); if (v < +range.min) range.min = Math.floor(v);
@@ -2364,7 +2365,7 @@ const GSYNTAX = {
   '2d': `<code>y=x^2-2x</code> 関数　<code>x^2+y^2=4</code> 陰関数　<code>y&gt;=x^2</code> 領域<br>
         <code>x^2&lt;=y&lt;=x+2</code> 連立不等式　<code>(cos t, sin t)</code> 媒介変数　<code>r=1+cos θ</code> 極座標<br>
         <code>(1,2)</code> 点　<code>a=2</code> などの文字はスライダーになります。<code>(t, t^2) t:-1..2</code> で t の範囲。<br>
-        関数：sin cos tan log（自然対数）exp sqrt abs、定数 pi e。グラフをタップすると座標を表示。<br>
+        横軸は t や θ でもよい（<code>v(t)=e^(-t)</code>）。関数：sin cos tan log（自然対数）log10 log2 exp sqrt abs、定数 pi e。グラフをタップすると座標を表示。<br>
         <b>ベクトル</b>（p が動く点の位置ベクトル）：小文字 <code>a=(2,1)</code> は矢印、大文字 <code>A=(1,3)</code> は点。<br>
         <code>p=A+t(B-A)</code> 直線　<code>…, 0&lt;=t&lt;=1</code> 線分　<code>|p-A|=2</code> 円　<code>(p-A)·(p-B)=0</code> AB が直径の円<br>
         <code>p=sa+tb, s&gt;=0, t&gt;=0, s+t&lt;=1</code> 領域　<code>n·(p-A)=0</code> 法線ベクトルと直線　<code>a·b</code> 内積の値`,

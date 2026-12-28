@@ -6,7 +6,7 @@
 import { parse, compile, splitRelation, freeVars } from './parser.js';
 import { COLORS } from './graph.js';
 
-export const FILE_VERSION = '0.1.7';
+export const FILE_VERSION = '0.1.8';
 import { analyzePlane } from './plane.js';
 const RESERVED = new Set(['x', 'y', 'z', 't', 'u', 'v']);
 const TAU = Math.PI * 2;
@@ -87,7 +87,7 @@ export function analyzeSpace(srcs) {
     if (!t.trim()) return false;
     if (VDEF.test(t) && vnames.has(t.match(VDEF)[1])) return true;
     if (/[·×]|\bdot\(|\bcross\(/.test(t)) return true;
-    const letters = t.replace(/\b(sin|cos|tan|log|exp|sqrt|abs|pi|dot|cross|norm)\b/g, ' ').match(/[A-Za-zα-ωΑ-Ω]/g) || [];
+    const letters = t.replace(/theta|arcsin|arccos|arctan|asin|acos|atan|sinh|cosh|tanh|sin|cos|tan|log|exp|sqrt|abs|pi|dot|cross|norm/g, ' ').match(/[A-Za-zα-ωΑ-Ω]/g) || [];
     return letters.some(c => c === 'p' || vnames.has(c));
   };
   const vecIdx = srcs.map((s, i) => isVec(s) ? i : -1).filter(i => i >= 0);
