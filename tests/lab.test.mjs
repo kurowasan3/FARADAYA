@@ -111,6 +111,21 @@ for (const [id, f] of [['xor-nand', (a, b) => a ^ b], ['gates', (a, b) => a & b]
 { const L = new Logic(docFrom(libById.get('hazard').src)), y = L.comps.find(x => x.id === 'Y'); let low = 0; for (let i = 0; i < 200; i++) { L.step(); if (i > 20 && L.inOf(y)[0] === 0) low++; } ok(low > 0 && low < 20, `ハザードが出る（${low}τ）`); }
 { const d = docFrom(libById.get('sr-latch').src), L = new Logic(d), q = d.c.find(x => x.id === 'Q'), s = d.c.find(x => x.id === 'S'), r = d.c.find(x => x.id === 'R'); L.settle(); s.p.v = 1; L.settle(); ok(L.inOf(q)[0] === 1, 'ラッチの保持（1）'); r.p.v = 0; L.settle(); r.p.v = 1; L.settle(); ok(L.inOf(q)[0] === 0, 'ラッチの保持（0）'); }
 for (let m = 0; m < 256; m++) { const ones = [...Array(8).keys()].filter(i => m >> i & 1), t = minimize(ones, 3); ok([...Array(8).keys()].every(i => t.some(p => (i & ~p.m) === p.v) === !!(m >> i & 1)), `簡単化 ${m}`); }
+{ // 6変数：真理値表どおりで、選んだ項の数が最小（全探索で確かめた値。直す前は貪欲法で余分な項が出た）
+  let seed = 1; const rnd = () => (seed = (seed * 48271) % 2147483647) / 2147483647; let bad = 0, over = 0;
+  // 別の解き方：主項の一覧を総当たりで作り、「この項数で覆えるか」を1つずつ増やして調べる
+  const few = (on, n) => { const S = new Set(on), im = []; for (let m = 0; m < 1 << n; m++) for (let v = 0; v < 1 << n; v++) { if (v & m) continue; const c = []; let g = true; for (let x = 0; x < 1 << n && g; x++) if ((x & ~m) === v) { if (S.has(x)) c.push(x); else g = false; } if (g) im.push(new Set(c)); }
+    const P = im.filter(a => !im.some(b => b.size > a.size && [...a].every(x => b.has(x)))); const can = (left, k) => { if (!left.length) return true; if (!k || Math.max(...P.map(p => left.filter(x => p.has(x)).length)) * k < left.length) return false; const x = left.reduce((a, b) => (P.filter(p => p.has(b)).length < P.filter(p => p.has(a)).length ? b : a)); return P.filter(p => p.has(x)).some(p => can(left.filter(y => !p.has(y)), k - 1)); }; let k = 0; while (!can(on, k)) k++; return k; };
+  for (let r = 0; r < 12; r++) { const on = [...Array(64).keys()].filter(() => rnd() < 0.55), t = minimize(on, 6); if ([...Array(64).keys()].some(i => t.some(p => (i & ~p.m) === p.v) !== on.includes(i))) bad++; if (t.exact === false || t.length !== few(on, 6)) over++; }
+  ok(!bad, `6変数の簡単化が真理値表と合わない ${bad}`); ok(!over, `6変数の簡単化が最小でない ${over}`); }
+{ // 端子を名前でつないだ回路。ラッチも Q = 0 から始まる
+  const mk = (l) => { const c = []; l.forEach(([t, id, nets, p = {}], k) => { const q = { id, t, x: k * 40, y: 0, r: 0, p }; c.push(q); pinPos(q).forEach(([x, y], i) => c.push({ id: `${id}_${i}`, t: 'LB2', x, y, r: 0, p: { name: nets[i] } })); }); return { c, w: [] }; };
+  const edges = (l, n) => { const L = new Logic(mk(l)), y = L.comps.find(x => x.t === 'OUT'); let up = 0, a = 0; for (let i = 0; i < n; i++) { L.step(); const b = L.inOf(y)[0]; if (a === 0 && b === 1) up++; a = b; } return [up, a]; };
+  const dl2 = [['CLK', 'CK', ['c'], { per: 40 }], ['NOT', 'N', ['c', 'cn']], ['DL', 'M', ['d', 'cn', 'm', 'mn']], ['DL', 'S', ['m', 'c', 'q', 'd']], ['OUT', 'Y', ['q']]];
+  ok(edges(dl2, 800)[0] === 10, `D ラッチ2個で2分周 ${edges(dl2, 800)}`);
+  ok(edges([['IN', 'S', ['s']], ['IN', 'R', ['r']], ['SR', 'F', ['s', 'r', 'q', 'n']], ['OUT', 'Y', ['q']]], 50)[1] === 0, 'SR ラッチの初めの値');
+  ok(edges([['IN', 'S', ['s']], ['SR', 'F', ['s', 'zz', 'q', 'n']], ['OUT', 'Y', ['q']]], 100)[1] === X, 'つながっていない入力は X のまま');
+  ok(/発振/.test(truthTable(mk([['IN', 'A', ['a']], ['NAND', 'G', ['a', 'y', 'y'], { n: 2 }], ['OUT', 'Y', ['y']]])).error), '発振する回路の案内'); }
 ok(sopTeX(minimize([3, 5, 6, 7], 3), ['A', 'B', 'C']).split('+').length === 3, '多数決の積和形');
 for (const e of LIB.filter(x => x.kind === 'd')) { const L = new Logic(docFrom(e.src)); ok(!L.warn.length, `${e.id}：${L.warn}`); for (let i = 0; i < 100; i++) L.step(); ok(!L.v.includes(X), `${e.id}：値の決まらない線がある`); }
 // ---- 図の読みこみ（外から来るデータ）

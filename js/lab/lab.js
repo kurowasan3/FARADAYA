@@ -373,14 +373,15 @@ export function createLab(host, opt) {
             const y1 = k * rh + 10, y0 = y1 + rh - 18, col = c.t === 'OUT' ? '#3fd0ff' : c.t === 'CLK' ? '#ffd23f' : '#6bea7a'; g.fillStyle = col; g.fillText(c.id, 6, y0 - 4); g.strokeStyle = col; g.lineWidth = 1.8; g.beginPath(); let pv = null;
             for (let i = n0; i < trace.length; i++) { const v = trace[i][k], x = px(tb + i), x2 = px(tb + i + 1), y = v === X ? (y0 + y1) / 2 : v ? y1 : y0; if (pv === null) g.moveTo(x, y); else g.lineTo(x, y); g.lineTo(Math.min(x2, W - 6), y); pv = v; } g.stroke();
           });
-          if (cur != null && cur > L0) { const t = Math.round(Math.max(0, t1 - span) + (cur - L0) / (W - L0 - 6) * span), r = trace[t - tb]; g.strokeStyle = '#86a7ad'; g.setLineDash([3, 3]); g.beginPath(); g.moveTo(cur, 0); g.lineTo(cur, H - 18); g.stroke(); g.setLineDash([]); if (r) { g.fillStyle = '#dcebed'; S.forEach((c, k) => g.fillText(r[k], Math.min(cur + 5, W - 14), k * rh + 26)); g.fillText(`${t} τ`, Math.min(cur + 5, W - 40), H - 5); } }
+          if (cur != null && cur > L0) { const t = Math.floor(Math.max(0, t1 - span) + (cur - L0) / (W - L0 - 6) * span), r = trace[t - tb]; g.strokeStyle = '#86a7ad'; g.setLineDash([3, 3]); g.beginPath(); g.moveTo(cur, 0); g.lineTo(cur, H - 18); g.stroke(); g.setLineDash([]); if (r) { g.fillStyle = '#dcebed'; S.forEach((c, k) => g.fillText(r[k], Math.min(cur + 5, W - 14), k * rh + 26)); g.fillText(`${t} τ`, Math.min(cur + 5, W - 40), H - 5); } }
         } };
       },
       tt(box) {
         const draw = () => {
           const T = truthTable(ed.doc); if (T.error) { box.innerHTML = `<p class="muted pad">${esc(T.error)}</p>`; return; }
+          const M = T.outs.map((o, k) => minimize(T.rows.map((r, i) => (r.o[k] === 1 ? i : -1)).filter(i => i >= 0), T.ins.length)), sure = M.every(m => m.exact !== false);
           box.innerHTML = `<div class="op-wrap"><table class="mt tt"><thead><tr>${T.ins.map(n => `<th>${esc(n)}</th>`).join('')}${T.outs.map((n, i) => `<th class="o${i ? '' : ' f'}">${esc(n)}</th>`).join('')}</tr></thead><tbody>${T.rows.map((r, i) => `<tr data-m="${i}">${r.i.map(v => `<td>${v}</td>`).join('')}${r.o.map((v, k) => `<td class="o${k ? '' : ' f'} ${v === 1 ? 'one' : ''}">${v}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
-            <h3>最も簡単な積和形</h3><div class="sop">${T.outs.map((o, k) => `<p>\\(${o.replace(/^([A-Za-z]+)(\d+)$/, '$1_{$2}')} = ${sopTeX(minimize(T.rows.map((r, i) => (r.o[k] === 1 ? i : -1)).filter(i => i >= 0), T.ins.length), T.ins)}\\)</p>`).join('')}</div><p class="muted small">クワイン・マクラスキー法で求めた、積和形（AND の項を OR でつなぐ形）の最小のものです。同じ長さの式がほかにもあることがあります。</p>`;
+            <h3>${sure ? '最も簡単な積和形' : '簡単にした積和形'}</h3><div class="sop">${T.outs.map((o, k) => `<p>\\(${o.replace(/^([A-Za-z]+)(\d+)$/, '$1_{$2}')} = ${sopTeX(M[k], T.ins)}\\)</p>`).join('')}</div><p class="muted small">${sure ? 'クワイン・マクラスキー法で求めた、積和形（AND の項を OR でつなぐ形）の最小のものです。同じ長さの式がほかにもあることがあります。' : '式の組み合わせが多く、すべては調べきれていません。真理値表どおりの式ですが、もっと短い式があるかもしれません。'}</p>`;
           if (opt.math) opt.math(box);
         };
         draw(); let k = 0; return { dirty: draw, frame(dt) { k += dt; if (k < 0.15 || !L) return; k = 0; const ins = ed.doc.c.filter(c => c.t === 'IN').sort((a, b) => a.id.localeCompare(b.id, 'en', { numeric: true })); let m = 0; ins.forEach(c => { m = m * 2 + (+c.p.v ? 1 : 0); }); $$('tr[data-m]', box).forEach(tr => tr.classList.toggle('now', +tr.dataset.m === m)); } };

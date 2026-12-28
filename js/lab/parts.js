@@ -62,7 +62,7 @@ const gate = (name, pre, shape, bubble, xor) => ({
 const chip = (w, h, ins, outs, title, clk = -1) => { // 箱の記号。ins/outs: [名前, y]
   let s = `<rect class="body" x="${-w * G}" y="${-h * G}" width="${2 * w * G}" height="${2 * h * G}"/>`;
   ins.forEach(([n, y], i) => { s += L(`M${-(w + 1) * G} ${y * G}H${-w * G}`); s += i === clk ? L(`M${-w * G} ${y * G - 5}l8 5l-8 5`) : ''; s += `<text class="up pin" x="${-w * G + (i === clk ? 11 : 4)}" y="${y * G + 4}" style="text-anchor:start">${n}</text>`; });
-  outs.forEach(([n, y]) => { s += L(`M${w * G} ${y * G}H${(w + 1) * G}`) + `<text class="up pin" x="${w * G - 4}" y="${y * G + 4}" style="text-anchor:end">${n}</text>`; });
+  outs.forEach(([n, y]) => { s += L(`M${w * G} ${y * G}H${(w + 1) * G}`) + `<text class="up pin" x="${w * G - 4}" y="${y * G + 4}" style="text-anchor:end">${n === QN ? 'Q' : n}</text>` + (n === QN ? `<path style="stroke-width:1.2" d="M${w * G - 12} ${y * G - 6}h8"/>` : ''); });   // 上線は文字だと右にずれるので、線で引く
   return s + (title ? `<text class="up ttl" x="0" y="${-h * G + 12}">${title}</text>` : '');
 };
 const block = (name, pre, w, h, ins, outs, title, clk = -1, params = []) => ({
