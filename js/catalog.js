@@ -3,7 +3,7 @@ import { PROBLEMS as BUILTIN, cardById, problemById as builtinById, unitOf as bu
 import { retrievability, dueAt, TARGET_R } from './scheduler.js';
 import { resultOf } from './records.js';
 
-export const FILE_VERSION = '0.1.13';
+export const FILE_VERSION = '0.1.14';
 
 // 難易度（問題管理表と同じ6段階。0=基礎 は v0.6 で追加。v0.15 で 3〜5 の名前を変更）
 export const LEVELS = { 0: '基礎', 1: '標準', 2: '演習', 3: '院試', 4: '院試難関' };
