@@ -1,8 +1,9 @@
 // 問題カタログ：問題管理表から書き出した data/*.json と、アプリ内蔵の自動判定問題をまとめて扱う
 import { PROBLEMS as BUILTIN, cardById, problemById as builtinById, unitOf as builtinUnit } from './content.js';
 import { retrievability, dueAt, TARGET_R } from './scheduler.js';
+import { resultOf } from './records.js';
 
-export const FILE_VERSION = '0.1.10';
+export const FILE_VERSION = '0.1.11';
 
 // 難易度（問題管理表と同じ6段階。0=基礎 は v0.6 で追加。v0.15 で 3〜5 の名前を変更）
 export const LEVELS = { 0: '基礎', 1: '標準', 2: '演習', 3: '院試', 4: '院試難関' };
@@ -202,7 +203,7 @@ export function pickToday(state, { levels = null, size = 8, weak = null, weakNam
     if (out.length >= Math.max(0, size - newMin)) break;
     if ((dueN[e.f] || 0) >= dueFieldCap) continue;
     dueN[e.f] = (dueN[e.f] || 0) + 1;
-    add(e, (last.get(e.id) || {}).g < 3 ? '前回完答できなかった問題の復習' : '復習の時期', 'due');
+    add(e, last.has(e.id) && resultOf(last.get(e.id)) !== 'full' ? '前回完答できなかった問題の復習' : '復習の時期', 'due');
   }
   const room = () => size - out.length;
   const fieldCap = Math.max(2, Math.ceil(size / 3));

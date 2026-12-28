@@ -36,7 +36,7 @@ import {
 import { techMastery, techCandidates, masterChecklist, makeCtx, transferTargets, transferWhy, MASTER, STATUS, TRANSFER, TRANSFER_KIND } from './mastery.js';
 import { currentView, archivedOf, logTag, statTag, currentStat, isCurrentLog } from './revisions.js';
 
-const VERSION = '0.1.10';
+const VERSION = '0.1.11';
 const KEY = 'faradaya.v1';
 let sync = null, syncApplying = false, syncStatus = null;   // アカウントと同期（initSync で用意）
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -656,10 +656,10 @@ function nextActions() {
   if (n < 10) return [{ text: `まだ判定に使える記録が少ないため（${n}回）、得意・苦手や解法の習熟は保留しています。あと${10 - n}問ほど解くと判定が始まります。`, label: '今日の演習へ', href: '#today' }];
   const now = Date.now(), cut = now - 14 * 86400000;
   const recent = cur().log.filter(l => l.t >= cut), before = cur().log.filter(l => l.t < cut);
-  const rate = (ls) => ls.filter(l => l.g >= 3).length / ls.length;
+  const rate = (ls) => ls.filter(l => resultOf(l) === 'full').length / ls.length;
   const lastOf = new Map(); for (const l of cur().log) lastOf.set(l.p, l);
   if (recent.length >= 10 && before.length >= 10 && rate(recent) - rate(before) <= -0.15) {
-    const ids = [...lastOf.values()].filter(l => l.t >= cut && l.g < 3 && entryById.has(l.p)).map(l => l.p).slice(-8);
+    const ids = [...lastOf.values()].filter(l => l.t >= cut && resultOf(l) !== 'full' && entryById.has(l.p)).map(l => l.p).slice(-8);
     if (ids.length) acts.push({ text: `直近2週間の完答率（${Math.round(rate(recent) * 100)}%）が、それ以前（${Math.round(rate(before) * 100)}%）より下がっています。`, label: `最近完答できなかった問題を解き直す ${ids.length}問`, steps: ids.map(pid => ({ kind: 'problem', pid, why: '最近完答できなかった問題の解き直し' })) });
   }
   const due = dueEntries(cur()).length;
@@ -717,7 +717,7 @@ function techStrengthHTML() {
       ${cand.fresh.length ? `<h3>次に学ぶとよい解法</h3><p class="muted small" style="margin:0 0 4px">まだ学んでいない解法のうち、必須の前提を学び始めているもの（問題の多い順）。</p><div class="tech-list">${cand.fresh.slice(0, 3).map(t => row(t, `<span class="muted">${t.main.length}問</span>`)).join('')}</div>` : ''}
       ` : `<p class="muted" style="margin:0">解いた問題に結びつく解法ごとに、未学習・学習中・要復習・習得を判定します。</p>`}
       <details class="checks"><summary>判定の基準</summary><ul>
-        <li><b>習得</b>：完答 ${MASTER.full}問以上・解法を知らされずに完答 ${MASTER.solo}問以上（「浮かばなかった」と答えた問題を除く）・転用（違う2つの文脈で知らされずに完答）・3日以上あけて同じ問題をもう一度完答・得意度 ${Math.round(MASTER.score * 100)} 以上・完答した問題のどれかがまだ解き直しの時期になっていない（問題ごとの復習の記録がない古い記録だけでは確認できないので満たしません）。想起の質問に答えていない回は、想起の成功にも失敗にも数えません</li>
+        <li><b>習得</b>：自力で完答（ヒントなし・1回目の判定で正解・「自信なし」以外）${MASTER.full}問以上（結びつく問題がそれより少ない解法は、その全問）・解法を知らされずに完答 ${MASTER.solo}問以上（「浮かばなかった」と答えた問題を除く）・転用（違う2つの文脈で知らされずに完答）・3日以上あけて同じ問題をもう一度完答・得意度 ${Math.round(MASTER.score * 100)} 以上・完答した問題のどれかがまだ解き直しの時期になっていない（問題ごとの復習の記録がない古い記録だけでは確認できないので満たしません）。想起の質問に答えていない回は、想起の成功にも失敗にも数えません</li>
         <li><b>転用</b>の「違う文脈」は、問題データから分かる代理の指標（その解法の主な分野以外の問題か、ほかの解法も結びつく問題か）で、その解法を実際に使ったことを確かめたものではありません。「異なる文脈の問題で完答」は、応用力が身についたという判定ではありません</li>
         <li><b>要復習</b>：3問以上解いて得意度 50 未満、一度完答した問題を直近30日に解けなかった、または最後の2回が続けて完答でない</li>
         <li><b>学習中</b>：解いたことがあり、上のどちらでもない</li>
@@ -1003,7 +1003,7 @@ function filterResults(res, st) {
   if (k === 'marked') return res.filter(e => isMarked(e.id));
   if (k === 'due') { const d = new Set(dueEntries(cur()).map(e => e.id)); return res.filter(e => d.has(e.id)); }
   const last = new Map(); for (const l of cur().log) last.set(l.p, l);
-  return res.filter(e => { const l = last.get(e.id); return l && l.g < 3; });
+  return res.filter(e => { const l = last.get(e.id); return l && resultOf(l) !== 'full'; });
 }
 function sortResults(res, st) {
   const v = (e) => (e && e.v) || 2;
@@ -2270,14 +2270,15 @@ function renderSummary() {
   const doneN = state.log.filter(l => dayKey(l.t) === today).length, goal = state.practice.size;
   const first = state.log.length === r.length;
   // 完答できなかった問題の主な解法（重複なし・最大2つ）：次に読むべき解法カード
-  const missTech = TECH ? [...new Set(r.filter(x => x.grade < 3).map(x => ((TECH.byProblem.get(x.pid) || []).find(y => y.main) || {}).id).filter(Boolean))].slice(0, 2) : [];
+  const solvedNow = new Set(state.log.slice(-r.length).filter(l => resultOf(l) === 'full').map(l => l.p));
+  const missTech = TECH ? [...new Set(r.filter(x => x.grade < 3 && !solvedNow.has(x.pid)).map(x => ((TECH.byProblem.get(x.pid) || []).find(y => y.main) || {}).id).filter(Boolean))].slice(0, 2) : [];
   view.innerHTML = `
     <div class="fade-in">
       <div class="kicker">おつかれさま</div>
       <h1>${r.length}問 解きました</h1>
       <div class="stat-row">
         <div class="stat"><b>${solo}</b><span>自力で完答</span></div>
-        <div class="stat"><b>${withHint}</b><span>一部・ヒントあり</span></div>
+        <div class="stat"><b>${withHint}</b><span>一部・ヒント・自信なし</span></div>
         <div class="stat"><b>${missed}</b><span>解けず</span></div>
       </div>
       <div class="panel">
@@ -2732,7 +2733,7 @@ function strengthHTML(withHead = true) {
 // 最近の伸び：直近14日とそれ以前の完答率。どちらも10回以上あるときだけ比べる
 function trendHTML(now = Date.now()) {
   const cut = now - 14 * 86400000;
-  const rate = (ls) => ls.filter(l => l.g >= 3).length / ls.length;
+  const rate = (ls) => ls.filter(l => resultOf(l) === 'full').length / ls.length;
   const recent = cur().log.filter(l => l.t >= cut), before = cur().log.filter(l => l.t < cut);
   if (recent.length < 10 || before.length < 10) return `<p class="muted trend">最近の伸びは、直近2週間とそれ以前にそれぞれ10回以上の解答がたまると表示します。</p>`;
   const a = rate(recent), b = rate(before), d = Math.round((a - b) * 100);
