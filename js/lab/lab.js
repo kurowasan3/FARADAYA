@@ -91,7 +91,7 @@ export function createLab(host, opt) {
     if (q.text) return `<div class="pf2"><label>${q.label}</label><input type="text" data-p="${q.key}" maxlength="12" value="${esc(v)}" aria-label="${q.label}"></div>`;
     const [a, b] = q.lin || [Math.log10(Math.max(q.min, Math.abs(v || q.def || 1) / 100, 1e-15)), Math.log10(Math.min(q.max, Math.abs(v || q.def || 1) * 100))];
     const neg = !q.lin && v < 0;
-    return `<div class="pf2"><label>${q.label}</label><input type="text" inputmode="text" data-p="${q.key}" data-num value="${fmtSI(v, '', 4).replace('−', '-').replace(' ', '')}" aria-label="${q.label}"><span class="u">${q.unit}</span><input type="range" data-r="${q.key}" data-lin="${q.lin ? 1 : 0}" min="${a}" max="${b}" step="${q.int ? 1 : (b - a) / 200}" value="${q.lin ? v : Math.log10(Math.abs(v) || 10 ** a)}" ${neg ? 'disabled' : ''} aria-label="${q.label}（つまみ）"></div>`;
+    return `<div class="pf2"><label>${q.label}</label><input type="text" inputmode="text" data-p="${q.key}" data-num value="${fmtSI(v, '', 7).replace('−', '-').replace(' ', '')}" aria-label="${q.label}"><span class="u">${q.unit}</span><input type="range" data-r="${q.key}" data-lin="${q.lin ? 1 : 0}" min="${a}" max="${b}" step="${q.int ? 1 : (b - a) / 200}" value="${q.lin ? v : Math.log10(Math.abs(v) || 10 ** a)}" ${neg ? 'disabled' : ''} aria-label="${q.label}（つまみ）"></div>`;
   }
   function bindProp(c) {
     $('.lab-prop [data-act="rm"]')?.addEventListener('click', () => ed.removeSel());
@@ -106,7 +106,7 @@ export function createLab(host, opt) {
     }));
     $$('.lab-prop [data-r]').forEach(r => { let first = true; r.addEventListener('input', () => {
       const q = PARTS[c.t].params.find(x => x.key === r.dataset.r); let v = r.dataset.lin === '1' ? +r.value : 10 ** +r.value; v = Math.min(q.max, Math.max(q.min, +v.toPrecision(3))); if (q.int) v = Math.round(v);
-      ed.setParam(c.id, q.key, v, first); first = false; $(`.lab-prop [data-p="${q.key}"]`).value = fmtSI(v, '', 4).replace('−', '-').replace(' ', '');
+      ed.setParam(c.id, q.key, v, first); first = false; $(`.lab-prop [data-p="${q.key}"]`).value = fmtSI(v, '', 7).replace('−', '-').replace(' ', '');
     }); r.addEventListener('change', () => { first = true; }); });
   }
   // ---------------------------------------------------------------- 共通の操作
@@ -207,7 +207,7 @@ export function createLab(host, opt) {
       // 選んだ部品の瞬時値
       const s = ed.sel; if (!s) return;
       if (s.id) { const el = sim.el(s.id); if (!el) return; const t = (k, v) => { const e = $(`[data-live="${k}"]`); if (e) e.textContent = v; }; t('V', fmtSI(el.k === 'V' && ed.comp(s.id)?.t === 'VCC' ? sim.v(el.n[0]) : sim.elV(el), 'V')); t('I', fmtSI(sim.elI(el), 'A')); const P = sim.elP(el); t('P', fmtSI(P, 'W')); t('x', extra(el, P)); }
-      else { const w = ed.doc.w[s.w], e = $('[data-live="wire"]'); if (w && e) { const n = net.node.get(net.A.netOf[net.A.at(w[0], w[1])]), k = net.A.edges.findIndex(q => q.w === s.w); e.textContent = `電位 ${n == null ? '—' : fmtSI(sim.v(n), 'V')}・電流 ${k < 0 ? '—' : fmtSI(Math.abs(cur[k]), 'A')}`; } }
+      else { const w = ed.doc.w[s.w], e = $('[data-live="wire"]'); if (w && e) { const n = net.node.get(net.A.netOf[net.A.at(w[0], w[1])]), I = net.A.edges.map((q, k) => [q, Math.abs(cur[k])]).filter(([q]) => q.w === s.w).map(q => q[1]), lo = Math.min(...I), hi = Math.max(...I); e.textContent = `電位 ${n == null ? '—' : fmtSI(sim.v(n), 'V')}・電流 ${!I.length ? '—' : hi - lo > 1e-3 * hi && hi > 1e-12 ? `${fmtSI(lo, 'A')} 〜 ${fmtSI(hi, 'A')}（枝分かれの前後で違う）` : fmtSI(hi, 'A')}`; } }
     }
     function extra(el, P) {
       const a = [];

@@ -21,7 +21,7 @@ export function fmtSI(v, unit = '', digits = 3) {
   return `${t.replace('-', '−')}${st[1] || unit ? ' ' : ''}${st[1]}${unit}`;
 }
 // 部品の値の表示（回路図の中。空白なし）
-export const fmtVal = (v, unit = '') => fmtSI(v, unit).replace(' ', '');
+export const fmtVal = (v, unit = '') => fmtSI(v, unit, 5).replace(' ', '');
 // 1-2-5 の刻み
 export function nice125(x, dir = 0) {
   const e = Math.floor(Math.log10(x) + 1e-9), b = 10 ** e;

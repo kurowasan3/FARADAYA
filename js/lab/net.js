@@ -61,7 +61,7 @@ export function wireFlow(A) {
   const isl = new Map();
   A.P.forEach((_, i) => { const k = A.island[i]; if (!isl.has(k)) isl.set(k, { p: [], e: [], sink: null }); isl.get(k).p.push(i); });
   A.edges.forEach((e, i) => isl.get(A.island[e.a]).e.push(i));
-  for (const q of A.pins) if (SKIP.has(q.c.t)) { const s = isl.get(A.island[q.a]); if (s.sink == null) s.sink = q.a; }
+  for (const q of A.pins) if (SKIP.has(q.c.t)) { const s = isl.get(A.island[q.a]); if (s.sink == null || q.c.t === 'GND' && !s.gnd) { s.sink = q.a; s.gnd = q.c.t === 'GND'; } }   // GND を先に
   for (const s of isl.values()) {
     if (!s.e.length) continue;
     const ref = s.sink ?? s.p[0], ix = new Map(s.p.filter(i => i !== ref).map((i, k) => [i, k])), n = ix.size, M = Array.from({ length: n }, (_, i) => { const r = new Float64Array(2 * n); r[n + i] = 1; return r; });

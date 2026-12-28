@@ -68,28 +68,61 @@ export class Editor {
     this.mark(); const c = { id: newId(this.doc, t), t, x, y, r: t === 'GND' || t === 'VCC' || PARTS[t].fixed ? 0 : this.placeR || 0, p: defaults(t) };
     this.doc.c.push(c); this.cut(c); this.sel = { id: c.id }; this.changed(); this.onSelect(c, this.sel); return c;
   }
-  // 2端子の部品を配線の上に置いたら、部品の下の配線を切る（直列に入る）
+  // 2端子の部品を配線の上に置いたら、部品の下の配線を切る（直列に入る）。1本につながって見えるが何本かに分かれている配線・重なった配線も切る
   cut(c) {
     const p = pinPos(c); if (p.length !== 2) return;
-    const i = this.doc.w.findIndex(w => onSeg(...p[0], w) && onSeg(...p[1], w)); if (i < 0) return;
-    const w = this.doc.w[i], d = (q) => Math.hypot(q[0] - w[0], q[1] - w[1]), [a, b] = d(p[0]) < d(p[1]) ? p : [p[1], p[0]];
-    this.doc.w.splice(i, 1, [w[0], w[1], ...a], [...b, w[2], w[3]]);
+    const ax = p[0][0] === p[1][0] ? 1 : 0, o = 1 - ax, line = p[0][o], a = Math.min(p[0][ax], p[1][ax]), b = Math.max(p[0][ax], p[1][ax]);
+    const on = this.doc.w.filter(w => w[o] === line && w[o + 2] === line && Math.min(w[ax], w[ax + 2]) < b && Math.max(w[ax], w[ax + 2]) > a);
+    let x = a; for (let go = true; go && x < b;) { go = false; for (const w of on) if (Math.min(w[ax], w[ax + 2]) <= x && Math.max(w[ax], w[ax + 2]) > x) { x = Math.max(w[ax], w[ax + 2]); go = true; } }
+    if (x < b) return;   // 端子の間が配線でつながっていない
+    const seg = (u, v) => (ax ? [line, u, line, v] : [u, line, v, line]);
+    this.doc.w = this.doc.w.flatMap(w => { if (!on.includes(w)) return [w]; const u = Math.min(w[ax], w[ax + 2]), v = Math.max(w[ax], w[ax + 2]); return [...(u < a ? [seg(u, a)] : []), ...(v > b ? [seg(b, v)] : [])]; });
   }
-  // 部品の端子が動いたとき、そこにつながっていた配線の端も動かす（斜めになったら直角に折る）
+  // 部品の端子が動いたとき、そこにつながっていた配線も動かす。動かす前に別々だったものが、引き直した配線でつながらない道を選ぶ
   follow(from, to, c) {
-    const others = new Set(this.doc.c.filter(o => o !== c).flatMap(o => pinPos(o).map(p => p.join())));
-    const add = [];
-    from.forEach((a, k) => {
-      const b = to[k]; if (a.join() === b.join()) return;
-      const ws = this.doc.w.filter(w => (w[0] === a[0] && w[1] === a[1]) || (w[2] === a[0] && w[3] === a[1]));
-      if (others.has(a.join())) { add.push(...route(a, b)); return; }
-      for (const w of ws) {
-        const s = w[0] === a[0] && w[1] === a[1] ? 0 : 2, hz = w[1] === w[3];
-        w[s] = b[0]; w[s + 1] = b[1];
-        if (w[0] !== w[2] && w[1] !== w[3]) { const o = [w[2 - s], w[3 - s]], m = hz ? [b[0], o[1]] : [o[0], b[1]]; w[s] = m[0]; w[s + 1] = m[1]; add.push([...m, ...b]); }
+    const same = (x, y, p) => x === p[0] && y === p[1], A = analyzeNet({ c: this.doc.c.filter(o => o !== c), w: this.doc.w });
+    const net = (p) => { let i = A.at(...p); if (i == null) { const w = this.doc.w.find(w => onSeg(...p, w)); if (w) i = A.at(w[0], w[1]); } return i == null ? p.join() : A.island[i]; };
+    const moved = from.map((a, k) => ({ a, b: to[k], n: net(a) })), others = this.doc.c.filter(o => o !== c).flatMap(o => pinPos(o).map(p => ({ p, n: net(p) }))), held = new Set(others.map(q => q.p.join()));
+    const keep = [], jobs = [];   // jobs：引き直す線 { from 側の動かない点 o, 新しい端子 b, 元の向き }
+    const stay = moved.filter(m => m.a.join() !== m.b.join() && (held.has(m.a.join()) || this.doc.w.some(w => onSeg(...m.a, w) && !same(w[0], w[1], m.a) && !same(w[2], w[3], m.a))));   // ほかの端子や、配線の途中につながっていた端子は、元の点から線をのばす
+    for (const w of this.doc.w) {
+      const e = [0, 2].map(s => moved.find(m => !stay.includes(m) && same(w[s], w[s + 1], m.a)));
+      if (!e[0] && !e[1]) keep.push({ w, n: net([w[0], w[1]]) });
+      else {
+        // 配線の途中に何かがつながっていれば、そこから先だけを引き直す
+        const n = (e[0] || e[1]).n, hz = w[1] === w[3], tap = A.P.map(p => [p.x, p.y]).filter(p => onSeg(...p, w) && !same(w[0], w[1], p) && !same(w[2], w[3], p)).sort((p, q) => Math.hypot(p[0] - w[0], p[1] - w[1]) - Math.hypot(q[0] - w[0], q[1] - w[1]));
+        if (!tap.length) jobs.push({ o: e[0] ? (e[1] ? e[1].b : [w[2], w[3]]) : [w[0], w[1]], b: (e[0] || e[1]).b, n, hz });
+        else {
+          const p = e[0] ? tap[0] : [w[0], w[1]], q = e[1] ? tap[tap.length - 1] : [w[2], w[3]];
+          if (!same(...p, q)) keep.push({ w: [...p, ...q], n });
+          if (e[0]) jobs.push({ o: p, b: e[0].b, n, hz });
+          if (e[1]) jobs.push({ o: q, b: e[1].b, n, hz });
+        }
       }
-    });
-    this.doc.w.push(...add);
+    }
+    for (const m of stay) jobs.push({ o: m.a, b: m.b, n: m.n, hz: true });
+    const pins = [...others, ...moved.map(m => ({ p: m.b, n: m.n }))];
+    // 道 r が、別のつながりの端子・配線にふれる数（交わるだけなら数えない）
+    const touch = (r, n, put, rest) => {
+      let k = 0;
+      for (const s of r) {
+        for (const q of pins) if (q.n !== n && onSeg(...q.p, s)) k++;
+        for (const q of rest) if (q.n !== n && onSeg(...q.o, s)) k++;
+        for (const q of put) if (q.n !== n && (onSeg(q.w[0], q.w[1], s) || onSeg(q.w[2], q.w[3], s) || onSeg(s[0], s[1], q.w) || onSeg(s[2], s[3], q.w))) k++;
+      }
+      return k;
+    };
+    const lay = (list) => {
+      const put = keep.slice(); let bad = 0;
+      list.forEach((j, i) => {
+        let best = null;
+        for (const r of paths(j.o, j.b, j.hz)) { const k = touch(r, j.n, put, list.slice(i + 1)); if (!best || k < best.k) best = { k, r }; if (!k) break; }
+        bad += best.k; for (const w of best.r) put.push({ w, n: j.n });
+      });
+      return { bad, w: put.map(q => q.w) };
+    };
+    let L = lay(jobs); if (L.bad) { const M = lay(jobs.slice().reverse()); if (M.bad < L.bad) L = M; }
+    this.doc.w = joinWires(L.w);
   }
   // ---------- 操作
   pos(e) { const r = this.svg.getBoundingClientRect(); return [(e.clientX - r.left - this.view.x) / this.view.k / G, (e.clientY - r.top - this.view.y) / this.view.k / G]; }
@@ -198,6 +231,27 @@ export function route(a, b, hz = true) {
   if (a[0] === b[0] && a[1] === b[1]) return [];
   if (a[0] === b[0] || a[1] === b[1]) return [[...a, ...b]];
   const m = hz ? [b[0], a[1]] : [a[0], b[1]]; return [[...a, ...m], [...m, ...b]];
+}
+// まっすぐ続く2本の配線を1本にする（継ぎ目を別の配線が横切っているときは、つながりが変わるのでそのまま）
+function joinWires(ws) {
+  ws = ws.filter(w => w[0] !== w[2] || w[1] !== w[3]);
+  for (let i = 0; i < ws.length; i++) for (let j = i + 1; j < ws.length; j++) for (const s of [0, 2]) for (const t of [0, 2]) {
+    const a = ws[i], b = ws[j], P = [a[s], a[s + 1]]; if (!a || !b || b[t] !== P[0] || b[t + 1] !== P[1]) continue;
+    const m = [a[2 - s], a[3 - s], b[2 - t], b[3 - t]];
+    if (!(m[0] === m[2] && m[0] === P[0] || m[1] === m[3] && m[1] === P[1]) || !onSeg(...P, m) || ws.some((w, k) => k !== i && k !== j && onSeg(...P, w) && !(w[0] === P[0] && w[1] === P[1]) && !(w[2] === P[0] && w[3] === P[1]))) continue;
+    ws[i] = m; ws.splice(j, 1); return joinWires(ws);
+  }
+  return ws;
+}
+// o から b への道の候補（使いたい順）。hz：o から横に出る。1回折れる道、次に途中で2回折れる道
+function* paths(o, b, hz) {
+  if (o[0] === b[0] && o[1] === b[1]) { yield []; return; }
+  if (o[0] === b[0] || o[1] === b[1]) yield route(o, b); else { yield route(o, b, hz); }
+  const join = (...q) => q.slice(1).map((p, i) => [...q[i], ...p]).filter(w => w[0] !== w[2] || w[1] !== w[3]);
+  const mid = (h, d) => (h ? join(o, [b[0] + d, o[1]], [b[0] + d, b[1]], b) : join(o, [o[0], b[1] + d], [b[0], b[1] + d], b));
+  for (const h of [hz, !hz]) { const s = Math.sign(h ? o[0] - b[0] : o[1] - b[1]) || -1; for (let d = 1; d <= 12; d++) yield mid(h, s * d); }
+  if (o[0] !== b[0] && o[1] !== b[1]) yield route(o, b, !hz);
+  for (const h of [hz, !hz]) { const s = Math.sign(h ? o[0] - b[0] : o[1] - b[1]) || -1; for (let d = 1; d <= 12; d++) yield mid(h, -s * d); }
 }
 // 部品のパレット
 export function paletteHTML(cats) {

@@ -5,7 +5,7 @@ import { buildAnalog, analyzeNet, wireFlow } from '../js/lab/net.js';
 import { Logic, truthTable, minimize, sopTeX, X } from '../js/lab/logic.js';
 import { LIB, docFrom, libById } from '../js/lab/library.js';
 import { PARTS, defaults, pinPos } from '../js/lab/parts.js';
-import { cleanDoc } from '../js/lab/editor.js';
+import { cleanDoc, Editor } from '../js/lab/editor.js';
 import { decodeDoc, encodeDoc } from '../js/lab/lab.js';
 import { parseSI, fmtSI } from '../js/lab/units.js';
 import * as S from '../js/lab/semiphys.js';
@@ -141,4 +141,21 @@ near(S.niOf(S.MAT.Si, 300), 1e10, 'Si の nᵢ', 0.1); near(S.niOf(S.MAT.GaAs, 3
 { const b = S.kronig(0, 5); ok(b.every((x, i) => !i || Math.abs(Math.min(x[0][1], x.at(-1)[1]) - Math.max(b[i - 1][0][1], b[i - 1].at(-1)[1])) < 1e-3), 'P = 0 でギャップなし'); near(b[0].at(-1)[1], 3.80998 * (Math.PI / 5) ** 2, '自由電子のエネルギー'); for (const P of [0.5, 3, 10]) { const q = S.kronig(P, 5); ok(q.every((x, i) => x.every(v => Number.isFinite(v[1])) && (!i || Math.min(x[0][1], x.at(-1)[1]) > Math.max(q[i - 1][0][1], q[i - 1].at(-1)[1]))), `P = ${P} でギャップが開く`); } }
 { const r = S.pn('Si', 300, 1e17, 1e16, 0), v = S.pn('Si', 300, 1e17, 1e16, -3 * r.vbi); near(v.w / r.w, 2, '逆電圧 3Vbi で空乏層が2倍'); near(r.xp * 1e17, r.xn * 1e16, '空乏層の電荷のつり合い'); near(r.emax * r.w / 2, r.vbi, '電界の面積が電位差'); near(S.pnPhi(r, 1e17, 1e16, 0) / r.vbi, r.xp / r.w, '接合での電位'); }
 { const m = S.mos(3e16, 15e-7, 5), th = S.mos(3e16, 15e-7, m.vth); near(th.ps, 2 * m.phiF, 'しきい値で表面電位が 2φF', 2e-2); near(-m.qinv, m.cox * (5 - m.vth), '反転電荷 ≒ Cox(VG − VT)', 0.06); ok(S.mos(3e16, 15e-7, -1).state === '蓄積' && S.mos(3e16, 15e-7, 0.3).state === '空乏', 'MOS の状態'); }
+// ---- 図の編集：部品を動かす・回すだけでは、つながりが変わらない
+{ const E = (doc) => { const e = Object.create(Editor.prototype); Object.assign(e, { doc, sel: null, undoS: [], redoS: [] }); e.render = e.onChange = e.onStatus = e.onSelect = () => {}; return e; };
+  const part = (doc) => { const A = analyzeNet(doc), m = new Map(); for (const q of A.pins) m.set(A.island[q.a], [...(m.get(A.island[q.a]) || []), q.c.id + q.i]); return [...m.values()].map(v => v.sort().join()).sort().join(' '); };
+  const shift = (doc, id, dx, dy, turn = false) => { const e = E(JSON.parse(JSON.stringify(doc))), c = e.comp(id), a = pinPos(c); if (turn) c.r = ((c.r || 0) + 1) & 3; c.x += dx; c.y += dy; e.follow(a, pinPos(c), c); e.tidy(); return e.doc; };
+  for (const L of LIB) { const doc = docFrom(L.src), s0 = part(doc), A = analyzeNet(doc), fail = [];
+    for (const c of doc.c) for (const [dx, dy, turn] of [[4, 0], [-4, 0], [0, 2], [0, -2], [0, 4], [0, -4], [3, 3], [-3, 2], [2, -3], [0, 0, true]]) {
+      if (turn && PARTS[c.t].fixed) continue;
+      // 端子が別のつながりの上に来る移動は、つなぐ操作なので除く
+      const me = A.pins.filter(q => q.c === c).map(q => A.island[q.a]), b = pinPos({ ...c, x: c.x + dx, y: c.y + dy, r: turn ? ((c.r || 0) + 1) & 3 : c.r });
+      if (b.some((p, i) => A.pins.some(q => q.c !== c && A.P[q.a].x === p[0] && A.P[q.a].y === p[1] && A.island[q.a] !== me[i]) || A.edges.some(e => { const u = A.P[e.a], v = A.P[e.b]; return A.island[e.a] !== me[i] && (v.x - u.x) * (p[1] - u.y) === (v.y - u.y) * (p[0] - u.x) && p[0] >= Math.min(u.x, v.x) && p[0] <= Math.max(u.x, v.x) && p[1] >= Math.min(u.y, v.y) && p[1] <= Math.max(u.y, v.y); }))) continue;
+      if (part(shift(doc, c.id, dx, dy, turn)) !== s0) fail.push(`${c.id}(${dx},${dy}${turn ? ',回転' : ''})`); }
+    ok(!fail.length, `${L.id}：動かすとつながりが変わる ${fail.slice(0, 4).join(' ')}`); }
+  // 配線の上に置いた部品は直列に入る（配線が2本に分かれていても、重なっていても）
+  for (const w of [[[0, 0, 10, 0]], [[0, 0, 5, 0], [5, 0, 10, 0]], [[0, 0, 10, 0], [2, 0, 8, 0]], [[10, 0, 4, 0], [0, 0, 6, 0]]]) { const e = E({ c: [{ id: 'R1', t: 'R', x: 5, y: 0, r: 0, p: defaults('R') }], w: w.map(x => x.slice()) }); e.cut(e.doc.c[0]); const A = analyzeNet(e.doc); ok(A.netOf[A.at(3, 0)] !== A.netOf[A.at(7, 0)] && A.netOf[A.at(0, 0)] === A.netOf[A.at(3, 0)] && A.netOf[A.at(10, 0)] === A.netOf[A.at(7, 0)], `配線の上に置いた抵抗が直列に入る ${JSON.stringify(w)}`); }
+  { const e = E({ c: [{ id: 'R1', t: 'R', x: 5, y: 0, r: 0, p: defaults('R') }], w: [[0, 0, 4, 0], [6, 0, 10, 0]] }); e.cut(e.doc.c[0]); ok(e.doc.w.length === 2, '端子の間がつながっていない配線は切らない'); }
+  // ラベルより GND が残りの電流を引き受ける
+  { const doc = docFrom('N1 LB 0 0; R1 R 4 0 0; G1 GND 0 4 | 0 0 2 0; 0 0 0 4'), A = analyzeNet(doc), I = wireFlow(A)((id, i) => (i ? -1 : 1)), k = A.edges.findIndex(e => A.P[e.a].y !== A.P[e.b].y); near(Math.abs(I[k]), 1, 'GND への配線に電流が流れる'); } }
 console.log(`${n - bad} / ${n} 件 OK`); process.exit(bad ? 1 : 0);
