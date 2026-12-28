@@ -6,8 +6,8 @@
 import { parse, compile, splitRelation, freeVars } from './parser.js';
 import { COLORS } from './graph.js';
 
-export const FILE_VERSION = '0.1.11';
-import { analyzePlane } from './plane.js';
+export const FILE_VERSION = '0.1.12';
+import { analyzePlane, fmtNum } from './plane.js';
 const RESERVED = new Set(['x', 'y', 'z', 't', 'u', 'v']);
 const TAU = Math.PI * 2;
 const paramsOf = (...asts) => {
@@ -19,6 +19,12 @@ const constValue = (src) => {
   const a = parse(src);
   if (freeVars(a).size) throw new Error('範囲には数を入れてください');
   return compile(a)({});
+};
+
+// 曲面の式に t・u・v・θ は使えない（値が決まらず、何も描けない）
+const noTuv = (...asts) => {
+  const v = asts.flatMap(a => [...freeVars(a)]).find(n => ['t', 'u', 'v', 'θ'].includes(n));
+  if (v) throw new Error(`曲面の式に ${v} は使えません（スライダーにするときは a や k などの文字にします）`);
 };
 
 export function analyze3(raw) {
@@ -45,6 +51,7 @@ export function analyze3(raw) {
       return { kind: 'point', fx, fy, fz, params: paramsOf(ast) };
     }
     if (fv.has('z')) throw new Error('z を含む式には「=」が必要です');
+    noTuv(ast);
     return { kind: 'surf', f: compile(ast), params: paramsOf(ast) };
   }
   if (ops.length > 1 || ops[0] !== '=') throw new Error('3Dでは「=」の式に対応しています（不等式は2Dで）');
@@ -54,8 +61,10 @@ export function analyze3(raw) {
   if (/^[a-zA-Z]$/.test(L) && !RESERVED.has(L) && freeVars(ra).size === 0) {
     return { kind: 'param', name: L, value: compile(ra)({}), params: new Set() };
   }
+  noTuv(ra);
   if (L === 'z' && !freeVars(ra).has('z')) return { kind: 'surf', f: compile(ra), params: paramsOf(ra) };
   const la = parse(L);
+  noTuv(la);
   if (R === 'z' && !freeVars(la).has('z')) return { kind: 'surf', f: compile(la), params: paramsOf(la) };
   const fl = compile(la), fr = compile(ra);
   const g = (s) => fl(s) - fr(s);
@@ -66,6 +75,7 @@ export function analyze3(raw) {
   for (const p of paramsOf(la, ra)) s[p] = 1.3;
   const at = (z) => g({ ...s, z });
   const g0 = at(0), g1 = at(1), gm = at(-1);
+  if (![g0, g1, gm].every(Number.isFinite)) throw new Error('z について2次までの式に対応しています（1/z や √z は、z=… の形に直してください）');
   const a = (g1 + gm) / 2 - g0, b = (g1 - gm) / 2;
   if ([2, -3, 0.5].some(z => Math.abs(at(z) - (a * z * z + b * z + g0)) > 1e-6 * (1 + Math.abs(at(z))))) {
     throw new Error('z について2次までの式（平面・球・楕円面など）に対応しています');
@@ -178,7 +188,7 @@ export class Graph3D {
   setParam(n, v) { this.params[n] = v; this.geom = null; this.requestDraw(); }
   noteOf(it) {
     if (!it || !it.a || it.a.kind !== 'note') return '';
-    try { const v = it.a.f({ ...this.params }); return Array.isArray(v) ? '' : `= ${+v.re.toFixed(3)}`; } catch (e) { return ''; }
+    try { const v = it.a.f({ ...this.params }); return Array.isArray(v) ? '' : `= ${fmtNum(v.re)}`; } catch (e) { return ''; }
   }
   resetView() { Object.assign(this, this.home); this.geom = null; this.draw(); }
   zoomBy(f) { this.R = Math.min(200, Math.max(0.2, this.R / f)); this.geom = null; this.requestDraw(); }
@@ -225,17 +235,18 @@ export class Graph3D {
     const R = this.R, N = 56;
     const prims = []; // {type:'quad'|'seg'|'pt', P:[[x,y,z]...], color}
     const s0 = { ...this.params };
-        // z の範囲 [-R, R] で多角形を切り取る（はみ出た部分をギザギザにせず平らに切る）
-    const clipZ = (poly) => {
-      for (const [sgn] of [[1], [-1]]) {
+    // 表示範囲の立方体で多角形を切り取る（はみ出た部分をギザギザにせず平らに切る）
+    const clipBox = (poly) => {
+      for (let ax = 2; ax >= 0; ax--) for (const sgn of [1, -1]) {
         const out = [];
         for (let i = 0; i < poly.length; i++) {
           const A = poly[i], B = poly[(i + 1) % poly.length];
-          const ia = sgn * A[2] <= R, ib = sgn * B[2] <= R;
+          const ia = sgn * A[ax] <= R + 1e-9 * R, ib = sgn * B[ax] <= R + 1e-9 * R;
           if (ia) out.push(A);
           if (ia !== ib) {
-            const t = (sgn * R - A[2]) / (B[2] - A[2]);
-            out.push([A[0] + (B[0] - A[0]) * t, A[1] + (B[1] - A[1]) * t, sgn * R]);
+            const t = (sgn * R - A[ax]) / (B[ax] - A[ax]);
+            const q = A.map((c, k) => c + (B[k] - c) * t); q[ax] = sgn * R;
+            out.push(q);
           }
         }
         poly = out;
@@ -243,7 +254,7 @@ export class Graph3D {
       }
       return poly;
     };
-    const pushPoly = (poly, color) => { const c = clipZ(poly); if (c) prims.push({ type: 'quad', P: c, color }); };
+    const pushPoly = (poly, color) => { const c = clipBox(poly); if (c) prims.push({ type: 'quad', P: c, color }); };
     // 高さ関数 fn(x,y)（定義されない所は NaN）を格子で面にする。定義域の境界は二分法で滑らかに
     const grid = (fn, color) => {
       const h = new Float64Array((N + 1) * (N + 1));
@@ -258,11 +269,39 @@ export class Graph3D {
         }
         return [a[0], a[1], z];
       };
+      // 高さが跳ぶ辺（1/x の極や floor の段）は、二分法で跳びをはさむ2点を返す。つながっていれば null
+      const gap = (p, q) => {
+        const lim = 0.05 * R;
+        if (Math.abs(p[2] - q[2]) <= lim) return null;
+        let a = p, b = q;
+        for (let k = 0; k < 24; k++) {
+          const x = (a[0] + b[0]) / 2, y = (a[1] + b[1]) / 2, m = [x, y, fn(x, y)];
+          if (!Number.isFinite(m[2])) break;
+          if (Math.abs(m[2] - a[2]) > Math.abs(m[2] - b[2])) b = m; else a = m;
+          if (Math.abs(a[2] - b[2]) <= lim) return null;
+        }
+        return [a, b];
+      };
       for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
         const k = j * (N + 1) + i;
         const V = [[X(i), X(j), h[k]], [X(i + 1), X(j), h[k + 1]], [X(i + 1), X(j + 1), h[k + N + 2]], [X(i), X(j + 1), h[k + N + 1]]];
         const ok = V.map(v => Number.isFinite(v[2]));
-        if (ok.every(Boolean)) { pushPoly(V, color); continue; }
+        if (ok.every(Boolean)) {
+          const cuts = V.map((v, e) => gap(v, V[(e + 1) % 4]));
+          const first = cuts.findIndex(Boolean);
+          if (first < 0) { pushPoly(V, color); continue; }
+          // 跳びの所で多角形を分け、偽の縦の壁を作らない
+          let piece = [cuts[first][1]];
+          for (let n = 1; n <= 4; n++) {
+            const e = (first + n) % 4;
+            piece.push(V[e]);
+            if (!cuts[e]) continue;
+            piece.push(cuts[e][0]);
+            if (piece.length >= 3) pushPoly(piece, color);
+            piece = [cuts[e][1]];
+          }
+          continue;
+        }
         if (!ok.some(Boolean)) continue;
         const poly = [];
         for (let e = 0; e < 4; e++) {
@@ -271,6 +310,22 @@ export class Graph3D {
           if (ok[e] !== ok[(e + 1) % 4]) poly.push(ok[e] ? edgePt(A, B) : edgePt(B, A));
         }
         if (poly.length >= 3) pushPoly(poly, color);
+      }
+    };
+    // 曲線 at(t) を K 等分して線にする。表示範囲や定義域の縁は二分法で探し、縁まで描く
+    const trace = (at, t0, t1, K, color) => {
+      const inside = (q) => !!q && q.every(c => Math.abs(c) <= R * (1 + 1e-9));   // NaN・∞ も外とみなす
+      const edge = (ti, to) => {   // ti は中、to は外
+        let p = null;
+        for (let k = 0; k < 30; k++) { const m = (ti + to) / 2, q = at(m); if (inside(q)) { ti = m; p = q; } else to = m; }
+        return p;
+      };
+      let pt = t0, prev = at(t0);
+      for (let k = 1; k <= K; k++) {
+        const t = t0 + (t1 - t0) * k / K, q = at(t), a = inside(prev), b = inside(q);
+        const P = a && b ? [prev, q] : a ? [prev, edge(pt, t)] : b ? [edge(t, pt), q] : null;
+        if (P && P[0] && P[1]) prims.push({ type: 'seg', P, color });
+        pt = t; prev = q;
       }
     };
     for (const it of this.items) {
@@ -301,18 +356,10 @@ export class Graph3D {
           for (let j = 0; j < M; j++) for (let i = 0; i < M; i++) {
             const k = j * (M + 1) + i;
             const P = [pts[k], pts[k + 1], pts[k + M + 2], pts[k + M + 1]];
-            if (P.every(q => q.every(Number.isFinite)) && P.some(q => Math.abs(q[0]) <= R && Math.abs(q[1]) <= R)) pushPoly(P, it.color);
+            if (P.every(q => q.every(Number.isFinite))) pushPoly(P, it.color);
           }
         } else if (a.kind === 'curve') {
-          const K = 800, [t0, t1] = a.tr;
-          let prev = null;
-          for (let k = 0; k <= K; k++) {
-            s.t = t0 + (t1 - t0) * k / K;
-            const q = [a.fx(s), a.fy(s), a.fz(s)];
-            const ok = q.every(Number.isFinite) && q.every(c => Math.abs(c) <= R * 1.0001);
-            if (ok && prev) prims.push({ type: 'seg', P: [prev, q], color: it.color });
-            prev = ok ? q : null;
-          }
+          trace((t) => { s.t = t; return [a.fx(s), a.fy(s), a.fz(s)]; }, a.tr[0], a.tr[1], 800, it.color);
         } else if (a.kind === 'point') {
           const q = [a.fx(s), a.fy(s), a.fz(s)];
           if (q.every(Number.isFinite)) prims.push({ type: 'pt', P: [q], color: it.color });
@@ -332,14 +379,7 @@ export class Graph3D {
             [t0, t1] = [-T, T];
           }
           const K = a.linear ? 400 : 800;
-          let prev = null;
-          for (let k = 0; k <= K; k++) {
-            s[a.tv] = t0 + (t1 - t0) * k / K;
-            const q = (!a.mask || a.mask(s)) ? a.xyz(s) : null;
-            const ok = q && q.every(Number.isFinite) && q.every(c => Math.abs(c) <= R * 1.0001);
-            if (ok && prev) prims.push({ type: 'seg', P: [prev, q], color: it.color });
-            prev = ok ? q : null;
-          }
+          trace((t) => { s[a.tv] = t; return (!a.mask || a.mask(s)) ? a.xyz(s) : null; }, t0, t1, K, it.color);
         } else if (a.kind === 'plane3' || a.kind === 'patch3') {
           this.buildPatch(a, s, R, it.color, prims);
         } else if (a.kind === 'implicitN') {
@@ -354,7 +394,9 @@ export class Graph3D {
               if (Number.isFinite(gz) && Number.isFinite(prevG) && (gz === 0 || (gz > 0) !== (prevG > 0))) {
                 let lo = prevZ, hi = z, glo = prevG;
                 for (let it2 = 0; it2 < 30; it2++) { const m = (lo + hi) / 2; s.z = m; const gm = a.g(s); if ((gm > 0) === (glo > 0)) { lo = m; glo = gm; } else hi = m; }
-                return (lo + hi) / 2;
+                // 極（1/z など）で符号が変わった所は、0 に近づかないので解ではない
+                s.z = (lo + hi) / 2;
+                if (Math.abs(a.g(s)) <= 1e-3 * (Math.abs(prevG) + Math.abs(gz))) return s.z;
               }
               prevZ = z; prevG = gz;
             }
@@ -520,7 +562,7 @@ export class Graph3D {
         ctx.beginPath(); ctx.arc(S[0][0], S[0][1], 5, 0, TAU); ctx.fill();
         const q = p.P[0];
         ctx.font = '12px -apple-system, "Hiragino Sans", system-ui, sans-serif'; ctx.textAlign = 'left';
-        ctx.fillText(`${p.label || ''}(${+q[0].toFixed(2)}, ${+q[1].toFixed(2)}, ${+q[2].toFixed(2)})`, S[0][0] + 8, S[0][1] - 8);
+        ctx.fillText(`${p.label || ''}(${q.map(fmtNum).join(', ')})`, S[0][0] + 8, S[0][1] - 8);
       }
     }
     // 軸ラベル

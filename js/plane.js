@@ -13,7 +13,7 @@
 // 値：数は複素数 {re, im}（ベクトルのモードでも数は複素数として持ち、成分は実数）、ベクトルは実数の配列 [x, y]
 // 1行の解析結果（graph.js の analyze() と同じ形に、矢印 arrow・解の点 roots・条件つき陰関数 implicitc を加えたもの）
 
-export const FILE_VERSION = '0.1.11';
+export const FILE_VERSION = '0.1.12';
 const TAU = Math.PI * 2;
 
 // ---------------------------------------------------------------- 複素数
@@ -62,7 +62,7 @@ function tokenize(src) {
     if (/[0-9.]/.test(c)) {
       let j = i;
       while (j < s.length && /[0-9.]/.test(s[j])) j++;
-      const v = parseFloat(s.slice(i, j));
+      const v = Number(s.slice(i, j));   // 1.2.3 を 1.2 と読まない
       if (Number.isNaN(v)) throw new Error('数の書き方が正しくありません');
       out.push({ k: 'num', v }); i = j; continue;
     }
@@ -139,7 +139,10 @@ export function parsePlane(src) {
         expect(')');
         return { t: 'call', f: t.v, args };
       }
-      return { t: 'call', f: t.v, args: [power()] };   // sin t のような括弧なし
+      // 括弧なし：sin 2t は sin(2t)（parser.js と同じ）。次の関数の前で止まる。√ だけは直後の1つに掛かる
+      let arg = power();
+      while (t.v !== 'sqrt' && peek() && (peek().k === 'num' || peek().k === 'name')) arg = { t: 'mul', a: arg, b: power() };
+      return { t: 'call', f: t.v, args: [arg] };
     }
     if (isOp('(')) {
       i++;
@@ -628,7 +631,14 @@ function relConds(r, mode, defs, params = new Set()) {
       continue;
     }
     if (op !== '=' && (kindL === 'complex' || kindR === 'complex')) throw new Error('虚数には大小がありません（|z|・Re(z)・Im(z)・arg(z) などの実数にします）');
-    out.push({ g: (s) => { const [a, b] = diff(s); return a.re - b.re; }, op });
+    // arg(…)=θ：主値の切れ目（±π）をまたぐ差を折り返す。折り返さないと arg(z)=π の片側だけが 0 に近く、線が描けない
+    const isArg = (n) => n.t === 'call' && n.f === 'arg', wrap = op === '=' && (isArg(r.asts[k]) || isArg(r.asts[k + 1]));
+    const flip = isArg(r.asts[k]) ? 1 : -1, inPi = (x) => x > -Math.PI && x <= Math.PI + 1e-12;
+    out.push({ g: (s) => {
+      const [a, b] = diff(s), d = a.re - b.re;
+      if (!wrap || !inPi(flip > 0 ? b.re : a.re)) return d;   // 主値の範囲にない角は、解なしのまま
+      return d > Math.PI ? d - TAU : d <= -Math.PI ? d + TAU : d;
+    }, op });
   }
   return out;
 }
@@ -755,6 +765,8 @@ export function solveRoots(g1, g2, s, box, mask) {
 // 数・複素数の表示
 export function fmtNum(v) {
   if (!Number.isFinite(v)) return '?';
+  const m = Math.abs(v);
+  if (m > 1e-7 && m < 5e-4) return String(+v.toPrecision(3));   // 0 でない小さい値を 0 と書かない（1e-7 以下は計算の誤差とみる）
   const r = Math.round(v * 1000) / 1000;
   return String(Object.is(r, -0) ? 0 : r);
 }
