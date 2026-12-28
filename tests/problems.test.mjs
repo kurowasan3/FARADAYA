@@ -1,6 +1,6 @@
 // 全問の答えを、答えとは別の方法（回路シミュレーション・数値計算・真理値表）で確かめる
 import { loadProblems, buildBody } from '../tools/build_data.mjs';
-import { parseSpec, checkField, parseBool, fieldHint } from '../js/answer.js';
+import { parseSpec, checkField, parseBool, fieldHint, labelUnit } from '../js/answer.js';
 import { compile, freeVars } from '../js/parser.js';
 import { buildAnalog } from '../js/lab/net.js';
 import { docFrom } from '../js/lab/library.js';
@@ -40,6 +40,19 @@ for (const p of await loadProblems()) {
 }
 // 誤答の選択肢が、正解と同じ値（別の書き方）になっていないこと
 for (const p of await loadProblems()) { const F = parseSpec(buildBody(p).in).parts.flatMap(x => x.fields); p.a.forEach((a, i) => { for (const d of a[2] || []) ok(checkField(F[i], { mode: 'plain', text: d }).ok === false, `${p.id} (${i + 1})：誤答 ${d} が正解になる`); }); }
+// 書き方だけが違う答えは正解にし、値が違う答えは正解にしない（全問の欄で）
+{ const sup = (e) => [...String(e)].map(c => (c === '-' ? '⁻' : '⁰¹²³⁴⁵⁶⁷⁸⁹'[c])).join(''), wide = (s) => s.replace(/[!-~]/g, c => String.fromCharCode(c.charCodeAt(0) + 0xfee0)), yes = {}, F = [];
+  for (const p of await loadProblems()) for (const f of parseSpec(buildBody(p).in).parts.flatMap(x => x.fields)) if (f.kind !== 'self') F.push([p.id, f]);
+  for (const [id, f] of F) { const at = (t) => checkField(f, { mode: 'plain', text: t }), good = (k, t) => { yes[k] = (yes[k] || 0) + 1; const r = at(t); ok(r.ok === true, `${id}：${k}「${t}」が不正解になる ${r.error || ''}`); }, wrong = (t) => ok(at(t).ok !== true, `${id}：違う答え「${t}」が正解になる`), s = f.src;
+    good('全角', wide(s)); if (f.kind !== 'expr') continue; const num = !freeVars(f.value.ast).size, v = num ? f.value.fn({}) : null, u = labelUnit(f.label);
+    good('左辺つき', `X_{out}=${s}`); good('関数の左辺つき', `v(t) = ${s}`); if (s.includes('^')) good('**', s.replace(/\^/g, '**'));
+    if (/_/.test(s)) { good('添字の _ なし', s.replace(/_/g, '')); good('添字の数字', s.replace(/_(\d)/g, (_, d) => '₀₁₂₃₄₅₆₇₈₉'[d])); } if (s.includes('ω')) good('ω を w', s.replace(/ω/g, 'w'));
+    if (num) { if (u) for (const [k, t] of [['単位', `${s} ${u}`], ['単位を詰める', s + u], ['単位〔〕', `${s}〔${u}〕`], ['単位[]', `${s} [${u}]`]]) good(k, t); if (Number.isInteger(v) && Math.abs(v) >= 1000) good('桁区切り', v.toLocaleString('en')); if (v) { const [a, e] = v.toExponential(12).split('e'); for (const m of ['×', '・', 'x']) good('指数 ' + m, `${+a}${m}10^${+e}`); good('指数 ⁻³', `${+a}×10${sup(+e)}`); for (const q of [2, -1, 1.05, 0.1, 1000]) wrong(String(v * q)); } if (f.tol) for (const h of ['約', '≒', 'I≒']) good(h, h + s); }
+    else for (const t of [`2(${s})`, `1.001(${s})`, `-(${s})`, `1/(${s})`]) wrong(t); }
+  ok(Object.keys(yes).length >= 18, `調べた書き方 ${Object.keys(yes)}`);
+  const V = (spec, t) => checkField(parseSpec(spec).parts[0].fields[0], { mode: 'plain', text: t });
+  for (const [sp, t, w] of [['1e-9', '2e-9', false], ['1e-9', '0', false], ['1e-9', '1.0e-9', true], ['0', '0', true], ['0', '1e-9', false], ['0<K<6', 'K>0, K<6', true], ['0<K<6', '0＜K＜6', true], ['0<K<6', 'K>0', false], ['0<K<6', '0<K, K<5', false], ['x<-3 または 3<x', 'x<-3, 3<x', true], ['{1,-2}', 'x=1 または x=-2', true], ['{1,-2}', '1, 2', false], ["論理{A B' + C}", 'A·B̅+C', true], ["論理{A B' + C}", 'A and not B or C', true], ["論理{A B' + C}", 'A and B or C', false], ['$I$〔A〕：1/3', '1/3A', true], ['V_H L/(V W B)', 'VH L/(VWB)', true], ['V_H L/(V H)', 'VH L/(VH)', false]]) ok((V(sp, t).ok === true) === w, `${sp} に「${t}」`);
+  for (const [sp, t] of [['$I$〔A〕：1/3', '1/3 mA'], ['$I$〔mA〕：4', '4 A'], ['K R', 'kR'], ['0<K<6', '0<k<6']]) ok(V(sp, t).syntax === true, `${sp} に「${t}」は、不正解に数えずに知らせる`); }
 // 答えが数の欄では、丸めない（分数や √ のまま）ことを入力欄で知らせる。文字式の欄には出さない
 for (const p of await loadProblems()) for (const f of parseSpec(buildBody(p).in).parts.flatMap(x => x.fields)) if (f.kind === 'expr' && !f.tol) ok(/丸めずに/.test(fieldHint(f)) === !/[A-Za-zα-ω]/.test(f.value.src.replace(/sqrt|log|π|\be\b/g, '')), `${p.id}：入力欄の案内 ${f.value.src}`);
 // 図と答えの照合：上で図の回路を動かしていない問題（文字式だけの答え）も、図に値を入れて動かし、答えと比べる

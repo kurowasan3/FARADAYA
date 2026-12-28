@@ -15,7 +15,7 @@ import * as M_UI from './ui.js';
 import * as M_DRILL from './drill.js';
 import * as M_STORE from './store.js';
 import { freshState, createStore, audit, repair, makeBackup, readBackup, restoreState, counts, mergeState, BROKEN_PREFIX } from './store.js';
-import { parseBool, boolTeX, parseSpec, checkField, fieldHint, fieldUnit, fieldTeX, condTeX, exprTeX } from './answer.js';
+import { parseBool, boolTeX, parseSpec, checkField, fieldHint, fieldUnit, fieldTeX, condTeX, exprTeX, cleanUser } from './answer.js';
 import { ICON, play, setSound, applyTheme, stopPageBounce, BIRD_SVG, BIRD_NAME, birdMessage } from './ui.js';
 import { renderDrillHome } from './drill.js';
 import { bigOps, formatSolution, solutionSections } from './solution.js';
@@ -36,7 +36,7 @@ import {
 import { techMastery, techCandidates, masterChecklist, makeCtx, transferTargets, transferWhy, MASTER, STATUS, TRANSFER, TRANSFER_KIND } from './mastery.js';
 import { currentView, archivedOf, logTag, statTag, currentStat, isCurrentLog } from './revisions.js';
 
-const VERSION = '0.1.9';
+const VERSION = '0.1.10';
 const KEY = 'faradaya.v1';
 let sync = null, syncApplying = false, syncStatus = null;   // アカウントと同期（initSync で用意）
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -1920,7 +1920,7 @@ function renderWritten(step, e) {
     const v = x.text.trim();
     if (!v || /^-?\d+(\.\d+)?$/.test(v)) { pv.textContent = ''; return; }
     try {
-      const t = x.f.kind === 'bool' ? boolTeX(parseBool(v)) : x.f.kind === 'range' ? condTeX(v) : x.f.kind === 'set' ? v.split(/[,，、]/).map(s => exprTeX(s.trim()) ?? s).join(',\\ ') : (exprTeX(v.replace(/^[^=<>]*=(?!=)/, '')) ?? null);
+      const t = x.f.kind === 'bool' ? boolTeX(parseBool(v)) : x.f.kind === 'range' ? cleanUser(v).split(',').map(condTeX).join(',\\ ') : x.f.kind === 'set' ? cleanUser(v, x.f).split(',').map(s => exprTeX(s.trim()) ?? s).join(',\\ ') : (exprTeX(cleanUser(v, x.f)) ?? null);
       if (t == null) throw new Error();
       tex(pv, t); pv.className = 'preview';
     } catch { pv.textContent = '…'; pv.className = 'preview err'; }

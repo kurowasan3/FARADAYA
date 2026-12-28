@@ -2,7 +2,7 @@
 // 対応：+ - * / ^、暗黙の積（2x, x(x+1), xe^x）、sin x のような括弧なし引数、
 //       sin^2 x、|x|、√、π、θ、{ } を括弧として扱う
 
-export const FILE_VERSION = '0.1.9';
+export const FILE_VERSION = '0.1.10';
 const FUNC_NAMES = ['arcsin', 'arccos', 'arctan', 'asin', 'acos', 'atan', 'sinh', 'cosh', 'tanh',
   'sin', 'cos', 'tan', 'exp', 'log', 'ln', 'sqrt', 'abs', 'floor', 'ceil', 'sign'];
 const CONST_NAMES = ['pi', 'e'];
@@ -40,9 +40,16 @@ function subscript(s, i, letter) {
   return { sub: '', next: i };
 }
 
+// 書き方の違いだけの文字をそろえる：全角 → 半角、x² → x^(2)、R₁ → R_1、・ → *、** → ^
+const SUP = '⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻', SUB = '₀₁₂₃₄₅₆₇₈₉';
+export const plainChars = (s) => String(s)
+  .replace(/[！-～]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xfee0)).replace(/　/g, ' ')
+  .replace(/[⁺⁻]?[⁰¹²³⁴-⁹]+/g, m => `^(${[...m].map(c => '0123456789+-'[SUP.indexOf(c)]).join('')})`)
+  .replace(/[₀-₉]+/g, m => '_' + [...m].map(c => SUB.indexOf(c)).join(''))
+  .replace(/µ/g, 'μ').replace(/Ω/g, 'Ω').replace(/[−–]/g, '-').replace(/[×·・⋅∙]/g, '*').replace(/\*\*/g, '^');
+
 function tokenize(src) {
-  const s = src
-    .replace(/[−–]/g, '-').replace(/[×·]/g, '*').replace(/÷/g, '/')
+  const s = plainChars(src).replace(/÷/g, '/')
     .replace(/≤/g, '<=').replace(/≥/g, '>=');
   const out = [];
   let i = 0;
