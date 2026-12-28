@@ -27,6 +27,7 @@ import { LIB, libById, docFrom } from './lab/library.js';
 import { createLab, decodeDoc } from './lab/lab.js';
 import { cleanDoc, emptyDoc } from './lab/editor.js';
 import { createSemi } from './lab/semi.js';
+import { createSaves, SAVE_MAX, AUTO_MAX } from './lab/saves.js';
 import { CARDS, cardById, problemById, unitById, subjectById } from './content.js';
 import { review, retrievability, dayKey } from './scheduler.js';
 import {
@@ -36,7 +37,7 @@ import {
 import { techMastery, techCandidates, masterChecklist, makeCtx, transferTargets, transferWhy, MASTER, STATUS, TRANSFER, TRANSFER_KIND } from './mastery.js';
 import { currentView, archivedOf, logTag, statTag, currentStat, isCurrentLog } from './revisions.js';
 
-const VERSION = '0.1.14';
+const VERSION = '0.1.15';
 const KEY = 'faradaya.v1';
 let sync = null, syncApplying = false, syncStatus = null;   // アカウントと同期（initSync で用意）
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -144,7 +145,7 @@ async function firstSyncAfterLogin() {
       options: [{ key: 'merge', label: '合わせる（両方の記録を残す）', cls: 'primary' },
         { key: 'remote', label: 'アカウントの記録だけを使う（この端末の分は書き出してから消す）' }] });
     if (k === 'remote') {
-      download(`faradaya-この端末の記録-${dayKey()}.json`, JSON.stringify(makeBackup(state, VERSION), null, 1), 'application/json');
+      download(`faradaya-この端末の記録-${dayKey()}.json`, JSON.stringify({ ...makeBackup(state, VERSION), circuits: saves.dump() || undefined }, null, 1), 'application/json');
       // 端末の記録を空にしてから同期すると、アカウントの記録だけになる（設定は端末のまま）
       //   fence：ほかのタブに残っている古い記録が、あとで持ち込まれないようにする
       const next = { ...freshState(), settings: state.settings, practice: state.practice, settingsAt: state.settingsAt, graphExprs: state.graphExprs, graph3Exprs: state.graph3Exprs, graphCExprs: state.graphCExprs, graphVExprs: state.graphVExprs };
@@ -2522,10 +2523,8 @@ function gmodeSwitch(mode) {
 }
 
 // ---------- 実験室：#lab（アナログ）・#lab=logic・#lab=semi[:タブ]・#lab=x:<実験ID>・#lab=c:<回路>
-const LABKEY = { a: 'faradaya.lab.analog.v1', d: 'faradaya.lab.digital.v1' };   // 描いた回路（この端末の中だけ。同期しない）
-const SAVES = 'faradaya.lab.saves.v1';
-const readLS = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
-const writeLS = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } };
+const saves = createSaves({ getItem: (k) => localStorage.getItem(k), setItem: (k, v) => localStorage.setItem(k, v) });   // 描いた回路（js/lab/saves.js）
+const FULL_MSG = `保存した回路が${SAVE_MAX}件あります。「例・保存した回路」から使わないものを消してください`;
 const labNav = (on) => `<nav class="segment lab-nav" aria-label="実験室">${[['a', '#lab', '回路'], ['d', '#lab=logic', '論理回路'], ['semi', '#lab=semi', '半導体'], ['graph', '#graph', 'グラフ']].map(([k, h, n]) => `<a href="${h}" class="${k === on ? 'on' : ''}" ${k === on ? 'aria-current="page"' : ''}>${n}</a>`).join('')}</nav>`;
 let labDone = null;   // 予想の答え合わせをした実験
 function renderLab(arg) {
@@ -2536,23 +2535,44 @@ function renderLab(arg) {
   }
   const ex = arg.startsWith('x:') ? libById.get(arg.slice(2)) : null, shared = arg.startsWith('c:') ? decodeDoc(arg.slice(2)) : null;
   if (arg.startsWith('c:') && !shared) toast('リンクの回路を読めませんでした');
-  const kind = ex ? ex.kind : shared ? shared.kind : arg === 'logic' ? 'd' : 'a', mine = readLS(LABKEY[kind], null);
+  const kind = ex ? ex.kind : shared ? shared.kind : arg === 'logic' ? 'd' : 'a', mine = saves.mine(kind);
   const first = LIB.find(x => x.kind === kind);
-  const start = ex ? { doc: docFrom(ex.src), set: ex.set } : shared ? { doc: shared.doc, set: {} } : mine && mine.c && mine.c.length ? { doc: mine, set: mine.set || {} } : { doc: docFrom(first.src), set: first.set };
+  const start = ex ? { doc: docFrom(ex.src), set: ex.set } : shared ? { doc: shared.doc, set: {} } : mine ? { doc: mine, set: mine.set || {} } : { doc: docFrom(first.src), set: first.set };
   const groups = [...new Set(LIB.filter(x => x.kind === kind).map(x => x.group))];
   view.innerHTML = `<div class="lab-page fade-in">${labNav(kind)}
     <div class="lab-head"><div><h1>${ex ? esc(ex.title) : kind === 'd' ? '論理回路の実験室' : '回路の実験室'}</h1>${ex ? `<p class="sub">${esc(ex.note)}</p>` : '<p class="sub">回路を描くと、そのまま動きます。例から始めて、値やつなぎ方を変えてみましょう。</p>'}</div>
       <div class="btn-row"><button class="btn small" id="labopen">例・保存した回路</button><button class="btn small" id="labsave">名前を付けて保存</button>${ex ? '' : '<button class="btn small" id="labnew">新しく描く</button>'}</div></div>
     ${ex && ex.q ? `<section class="predict panel" id="predict"></section>` : ''}
     <div id="lab"></div></div>`;
-  let lab = null;
+  let lab = null, own = !shared, warned = false;   // own：画面の回路が、保存してある描きかけそのもの
+  const kept = (r) => { if (r.kept) toast(`前の描きかけを「${r.kept}」として残しました`); };
+  // 編集のたびの自動保存。リンクの回路を初めて変えたときは、前の描きかけを残してから切り替える（残せなければ保存しない）
+  const auto = (k, d) => {
+    if (!own) {
+      const r = saves.keepMine(k, d);
+      if (!r.ok) { if (!warned) toast(`前の描きかけを守るため、この回路は自動保存していません。${r.reason === 'full' ? FULL_MSG : '保存領域がいっぱいです'}`); warned = true; return; }
+      own = true; kept(r);
+    }
+    saves.setMine(k, d);
+  };
   const mount = (doc, set) => { if (lab) { lab.destroy(); activeGraphs = activeGraphs.filter(x => x !== lab); } $('#lab').innerHTML = ''; $('#lab').className = '';
-    lab = createLab($('#lab'), { kind, doc, set, toast, math, share: (f) => copyLink(shareURL(f)), save: ex ? null : (k, d) => writeLS(LABKEY[k], d), paused: !!(ex && ex.q && labDone !== ex.id) }); activeGraphs.push(lab); };
+    lab = createLab($('#lab'), { kind, doc, set, toast, math, share: (f) => copyLink(shareURL(f)), save: ex ? null : auto, paused: !!(ex && ex.q && labDone !== ex.id) }); activeGraphs.push(lab); };
   mount(start.doc, start.set);
   if (ex && ex.q) drawPredict(ex, () => { const b = $('.run', $('#lab')); if (b && !b.classList.contains('on')) b.click(); });
-  $('#labnew')?.addEventListener('click', () => { lab.ed.load(emptyDoc(), { keep: true }); toast('白紙にしました（「元に戻す」で戻せます）'); });
-  $('#labsave').addEventListener('click', () => { const name = (prompt('保存する名前', ex ? ex.title : '') || '').trim().slice(0, 40); if (!name) return; const all = readLS(SAVES, []).filter(x => !(x.name === name && x.kind === kind)); all.unshift({ name, kind, doc: lab.ed.doc, t: Date.now() }); toast(writeLS(SAVES, all.slice(0, 50)) ? '保存しました（この端末の中だけ）' : '保存できませんでした'); });
-  $('#labopen').addEventListener('click', () => openLabList(kind, groups, (d) => { if (ex) { writeLS(LABKEY[kind], d); location.hash = kind === 'd' ? '#lab=logic' : '#lab'; } else { mount(d, {}); writeLS(LABKEY[kind], lab.ed.doc); } }));
+  $('#labnew')?.addEventListener('click', () => { toast('白紙にしました（「元に戻す」で戻せます）'); lab.ed.load(emptyDoc(), { keep: true }); });
+  $('#labsave').addEventListener('click', () => {
+    const name = (prompt('保存する名前', ex ? ex.title : '') || '').trim().slice(0, 40);
+    if (!name || (saves.has(kind, name) && !confirm(`「${name}」は保存してあります。今の回路で置き換えますか？`))) return;
+    const r = saves.add(name, kind, lab.ed.doc);
+    toast(r.ok ? '保存しました（この端末の中だけ）' : r.reason === 'full' ? FULL_MSG : '保存できませんでした');
+  });
+  $('#labopen').addEventListener('click', () => openLabList(kind, groups, (d) => {
+    const r = saves.keepMine(kind, d);
+    if (!r.ok && !confirm('前の描きかけを残す場所がありません。上書きして開きますか？')) return;
+    saves.setMine(kind, d); own = true;
+    if (ex) location.hash = kind === 'd' ? '#lab=logic' : '#lab'; else mount(d, {});
+    kept(r);
+  }));
 }
 // 予想 → 実験：先に答えを選ぶと動き出す
 function drawPredict(ex, run) {
@@ -2564,14 +2584,14 @@ function drawPredict(ex, run) {
   draw();
 }
 function openLabList(kind, groups, load) {
-  const opener = document.activeElement, el = document.createElement('div'), saves = readLS(SAVES, []).filter(x => x.kind === kind); el.className = 'c-sheet';
+  const opener = document.activeElement, el = document.createElement('div'), mySaves = saves.list(kind); el.className = 'c-sheet';
   el.innerHTML = `<div class="c-sheet__box lab-list" role="dialog" aria-modal="true" aria-labelledby="lablist-t"><div class="sheet-head"><b id="lablist-t">例・保存した回路</b><button class="c-btn c-btn--ghost" id="labx">閉じる</button></div><div class="sheet-body">
-    ${saves.length ? `<h3>保存した回路</h3><div class="lab-cards">${saves.map((s, i) => `<div class="lab-card"><button data-s="${i}"><span class="lc-fig">${staticSVG(cleanDoc(s.doc))}</span><b>${esc(s.name)}</b></button><button class="linkbtn" data-del="${i}">消す</button></div>`).join('')}</div>` : ''}
+    ${mySaves.length ? `<h3>保存した回路</h3>${mySaves.some(x => x.auto) ? `<p class="muted small">「描きかけ」は、別の回路を開いたときに自動で残したものです（新しい${AUTO_MAX}件まで）。</p>` : ''}<div class="lab-cards">${mySaves.map((s, i) => `<div class="lab-card"><button data-s="${i}"><span class="lc-fig">${staticSVG(cleanDoc(s.doc))}</span><b>${esc(s.name)}</b></button><button class="linkbtn" data-del="${i}">消す</button></div>`).join('')}</div>` : ''}
     ${groups.map(g => `<h3>${esc(g)}</h3><div class="lab-cards">${LIB.filter(x => x.kind === kind && x.group === g).map(x => `<a class="lab-card" href="#lab=x:${x.id}"><span class="lc-fig">${staticSVG(docFrom(x.src))}</span><b>${esc(x.title)}</b></a>`).join('')}</div>`).join('')}</div></div>`;
   document.body.appendChild(el); document.body.classList.add('sheet-open');
   const close = () => { el.remove(); document.body.classList.remove('sheet-open'); document.removeEventListener('keydown', onKey); window.removeEventListener('hashchange', close); if (opener && document.contains(opener)) opener.focus(); }, onKey = (e) => { if (e.key === 'Escape') close(); };
   document.addEventListener('keydown', onKey); window.addEventListener('hashchange', close);
-  el.addEventListener('click', (e) => { if (e.target === el || e.target.closest('#labx')) return close(); const s = e.target.closest('[data-s]'), d = e.target.closest('[data-del]'); if (s) { const x = saves[+s.dataset.s]; close(); load(x.doc); } if (d && confirm(`「${saves[+d.dataset.del].name}」を消しますか？`)) { const x = saves[+d.dataset.del]; writeLS(SAVES, readLS(SAVES, []).filter(y => !(y.name === x.name && y.kind === x.kind))); close(); openLabList(kind, groups, load); } if (e.target.closest('a.lab-card')) close(); });
+  el.addEventListener('click', (e) => { if (e.target === el || e.target.closest('#labx')) return close(); const s = e.target.closest('[data-s]'), d = e.target.closest('[data-del]'); if (s) { const x = mySaves[+s.dataset.s]; close(); load(x.doc); } if (d && confirm(`「${mySaves[+d.dataset.del].name}」を消しますか？`)) { saves.remove(kind, mySaves[+d.dataset.del].name); close(); openLabList(kind, groups, load); } if (e.target.closest('a.lab-card')) close(); });
   $('#labx', el).focus();
 }
 // ---------- 問題の回路図と、解いたあとに動かす入口
@@ -2974,11 +2994,11 @@ function idContext() {
   return { problemIds: new Set(ENTRIES.map(e => e.id)), cardIds: new Set(CARDS.map(c => c.id)), drillIds: new Set(M_DRILL.TEMPLATES.map(t => t.id)) };
 }
 function backupFile() {
-  download(`faradaya-${dayKey()}.json`, JSON.stringify(makeBackup(state, VERSION), null, 1), 'application/json');
+  download(`faradaya-${dayKey()}.json`, JSON.stringify({ ...makeBackup(state, VERSION), circuits: saves.dump() || undefined }, null, 1), 'application/json');
 }
 const REASON_LABEL = (r) => esc(r || '');
 // 読み込み・控えへの復帰の共通部分：今の記録の控えを残す → 新しい記録を保存 → 点検。失敗したら元のまま
-async function applyRestore(incoming, mode, reason) {
+async function applyRestore(incoming, mode, reason, circuits = null) {
   const before = counts(state);
   const next = restoreState(state, incoming, mode);
   const rep = audit(next, idContext());
@@ -2988,9 +3008,9 @@ async function applyRestore(incoming, mode, reason) {
   if (!r.snapshotted) backupFile();   // 端末に控えを残せなかったときは、置き換える前の記録をファイルで残す（この時点では保存前の state）
   state = r.state; lwwSig = null; session = null;
   const after = counts(state);
-  const warn = rep.warnings.reduce((a, w) => a + w.count, 0);
+  const warn = rep.warnings.reduce((a, w) => a + w.count, 0), cir = saves.merge(circuits);   // 回路は足すだけ（今あるものは残す）
   await choose({ title: '読み込みました',
-    body: `解答の記録 ${before.log} → ${after.log}件、復習状態 ${before.pstat} → ${after.pstat}問、ブックマーク ${before.bookmarks} → ${after.bookmarks}件。${warn ? `注意 ${warn}件（今のデータに無い問題IDの記録など。記録は残してあります）。` : '点検で問題はありませんでした。'}${r.snapshotted ? '読み込む前の記録は、設定の「自動の控え」から戻せます。' : '読み込む前の記録はファイルに書き出しました。'}`,
+    body: `${cir.added ? `回路 ${cir.added}件を足しました。` : ''}${cir.left ? `回路 ${cir.left}件は入りきりませんでした（保存は${SAVE_MAX}件まで。ファイルには残っています）。` : ''}解答の記録 ${before.log} → ${after.log}件、復習状態 ${before.pstat} → ${after.pstat}問、ブックマーク ${before.bookmarks} → ${after.bookmarks}件。${warn ? `注意 ${warn}件（今のデータに無い問題IDの記録など。記録は残してあります）。` : '点検で問題はありませんでした。'}${r.snapshotted ? '読み込む前の記録は、設定の「自動の控え」から戻せます。' : '読み込む前の記録はファイルに書き出しました。'}`,
     options: [{ key: 'ok', label: 'OK', cls: 'primary' }] });
   route();
   if (sync && sync.loggedIn()) sync.syncNow();
@@ -3050,7 +3070,7 @@ function renderSettings() {
       </div>
       <h2>学習記録のバックアップ</h2>
       <div class="panel">
-        <p class="muted" style="margin:0 0 10px">${sync && sync.loggedIn() ? '学習記録はこの端末とアカウント（サーバー）に保存されています。手元にも残したいときは書き出してください。' : '学習記録はこの端末のブラウザ内だけに保存されます。機種変更の前に書き出してください。Safari で使っていて7日以上開かないと、記録が消えることがあります（ホーム画面に追加すると消えにくくなります）。'}</p>
+        <p class="muted" style="margin:0 0 10px">${sync && sync.loggedIn() ? '学習記録はこの端末とアカウント（サーバー）に保存されています。手元にも残したいときは書き出してください。' : '学習記録はこの端末のブラウザ内だけに保存されます。機種変更の前に書き出してください。Safari で使っていて7日以上開かないと、記録が消えることがあります（ホーム画面に追加すると消えにくくなります）。'}描いた回路はアカウントに関係なくこの端末だけにあり、書き出すファイルに入ります。</p>
         <div class="btn-row" style="margin-top:0">
           <button class="btn" id="exp">書き出す</button>
           <label class="btn" for="imp">読み込む</label>
@@ -3093,18 +3113,18 @@ function renderSettings() {
   $('#exp').addEventListener('click', backupFile);
   $('#imp').addEventListener('change', async (e) => {
     const f = e.target.files[0]; e.target.value = ''; if (!f) return;
-    let data;
+    let data, circuits = null;
     try {
       if (f.size > 50e6) throw new Error('大きすぎるファイルです');
       let obj;
       try { obj = JSON.parse(await f.text()); } catch { throw new Error('ファイルが壊れていて読めません（JSON ではありません）'); }
-      data = readBackup(obj, idContext());
+      data = readBackup(obj, idContext()); circuits = obj.circuits;
     } catch (err) { toast(err && err.message ? err.message : '読み込めないファイルです'); return; }
     const k = hasRecords(state) ? await choose({ title: 'バックアップを読み込む',
       body: `ファイルには解答の記録が ${data.state.log.length}件あります${data.meta.createdAt ? `（${new Date(data.meta.createdAt).toLocaleString('ja-JP')} に書き出し）` : ''}。今の記録（${state.log.length}件）をどうしますか？`,
       options: [{ key: 'merge', label: '今の記録と合わせる', cls: 'primary' }, { key: 'replace', label: '今の記録を、ファイルの記録に置き換える' }] }) : 'replace';
     if (!k) return;
-    await applyRestore(data.state, k, k === 'merge' ? 'バックアップと合わせる前' : 'バックアップで置き換える前');
+    await applyRestore(data.state, k, k === 'merge' ? 'バックアップと合わせる前' : 'バックアップで置き換える前', circuits);
   });
   $$('.snap-back').forEach(b => b.addEventListener('click', async () => {
     const sn = store.snapshots()[+b.dataset.i];
