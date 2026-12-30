@@ -1,11 +1,11 @@
 // 実験室の計算：回路エンジン・論理回路・半導体の式を、手で求めた理論値と比べる
 import { Circuit, linspace, logspace, spectrum, scopeSpectrum, SimError, bodeSummary, sweepMax, sweepBoth, hysteresis } from '../js/lab/engine.js';
 import { Scope } from '../js/lab/plot.js';
-import { buildAnalog, analyzeNet, wireFlow } from '../js/lab/net.js';
+import { buildAnalog, analyzeNet, wireFlow, touching } from '../js/lab/net.js';
 import { Logic, truthTable, minimize, sopTeX, X } from '../js/lab/logic.js';
 import { LIB, docFrom, libById } from '../js/lab/library.js';
-import { PARTS, defaults, pinPos } from '../js/lab/parts.js';
-import { cleanDoc, Editor } from '../js/lab/editor.js';
+import { PARTS, defaults, pinPos, leadPos } from '../js/lab/parts.js';
+import { cleanDoc, Editor, mergeOverlap } from '../js/lab/editor.js';
 import { decodeDoc, encodeDoc } from '../js/lab/lab.js';
 import { parseSI, fmtSI } from '../js/lab/units.js';
 import * as S from '../js/lab/semiphys.js';
@@ -103,6 +103,22 @@ for (const cyc of [2.5, 5, 5.125, 7.13, 39, 45, 100, 240, 300, 500, 600]) {
   for (const k of [-0.1, 0.1]) ok(un([V(1), R('Rs', 0, 1, 1e6), L('L', 1, -1, 1e-3), C('C', 1, -1, 1e-6), R('Rp', 1, -1, 1e3), Gm('G', [1, -1, -1, 1], 1e-3 * (1 + k))], 2) === k > 0, `負性抵抗 ${k}`);
   for (const t of [1e-9, 1e-6, 1, 1e3]) ok(un([V(1), R('Rs', 0, 1, 1e6), C('C', 1, -1, 1e-3 * t), R('Rp', 1, -1, 1e3), Gm('G', [1, -1, -1, 1], 2e-3)], 2), `増える速さが ${t} s 程度でも見つける`);
   ok(!un([V(1), L('L', 0, 1, 1e-3), C('C', 1, -1, 1e-6)], 2), '損失のない LC は不安定としない'); ok(!un([V(1), R('R', 0, 1, 1e3)], 2), '抵抗だけの回路'); }
+// ---- 図の見た目と計算上のつながり
+{ const W = (s) => buildAnalog(docFrom(s)).warn.join(), base = 'V1 V 0 2 1 v=5; R1 R 6 0 0; R2 R 6 4 0; G1 GND 0 4 | 0 0 4 0; 0 4 4 4; ';
+  ok(/足の途中.*R1/.test(W(base + '5 0 5 4; 8 0 8 4')), '足の途中に触れた配線を知らせる'); ok(!/足の途中/.test(W(base + '4 0 4 4; 8 0 8 4')) && !/足の途中/.test(W(base + '5 -2 5 2; 8 0 8 4')), '端子につないだ配線・交わるだけの配線では知らせない');
+  for (const [t, p] of Object.entries(PARTS)) for (const r of p.fixed ? [0] : [0, 1, 2, 3]) { const c = { id: 'A1', t, x: 3, y: 4, r, p: defaults(t) }, q = pinPos(c), l = leadPos(c); ok(l.every(([x, y, i]) => q[i] && !q.some(z => z[0] === x && z[1] === y) && (x === q[i][0] || y === q[i][1]) && Math.hypot(x - q[i][0], y - q[i][1]) <= 2), `${t} 向き${r}：足の位置`); if (q.length > 1) ok(new Set(l.map(z => z[2])).size >= Math.min(2, q.length), `${t}：足がある`); }
+  for (const e of LIB) { const d = docFrom(e.src); ok(!touching(d, analyzeNet(d)).length, `${e.id}：足の途中に触れる配線がない`); ok(mergeOverlap(d.w) === d.w, `${e.id}：重なった配線がない`); }
+{ const w = (x) => new Logic(docFrom('A IN 0 0; N1 NOT 6 0; Y OUT 12 0 | ' + x)).warn.join(); ok(/足の途中.*N1/.test(w('5 -3 5 0')) && !/足の途中/.test(w('4 -3 4 0')), '論理回路でも知らせる'); }
+  const lb = (n1, n2) => { const d = docFrom('V1 V 0 2 1 v=5; R1 R 2 0 0; N1 LB 4 0; N2 LB 8 0; R2 R 10 0 0; G1 GND 0 4; G2 GND 12 0'); d.c.find(c => c.id === 'N1').p.name = n1; d.c.find(c => c.id === 'N2').p.name = n2; return buildAnalog(d); };
+  ok(!lb('A', 'A').warn.length && !lb('A', 'Ａ').warn.length && !lb('A', 'A ').warn.length, '全角・半角と空白の違いは同じラベル'); ok(/相手のないラベル.*A、a/.test(lb('A', 'a').warn.join()), '相手のないラベルを知らせる'); ok(!W('V1 V 0 2 1 v=5; U1 OA 6 0 0; G1 GND 0 4; G2 GND 3 -1; N1 LB 9 0 | 0 0 1 0; 1 0 1 1; 1 1 3 1'), '比較器の出力に名前を付けただけでは知らせない');
+  { const A = analyzeNet(docFrom('R1 R 12 0 0 | 0 0 10 0; 2 0 8 0')); ok(!A.dots.length, '重なった配線に余分な接続の印を出さない'); }
+  { const d = cleanDoc({ ...docFrom('N1 LB 0 0; R1 R 12 0 0 | 0 0 10 0; 2 0 8 0'), v: 1 }), A = analyzeNet(d); ok(d.w.length === 1 && [...wireFlow(A)((id, i) => (i ? -1 : 1))].every(x => Math.abs(Math.abs(x) - 1) < 1e-9), '重なった配線の電流が半分にならない'); }
+  // まとめても、つながりと、線の通る所は変わらない
+  let s = 7; const rnd = (n) => (s = (s * 1103515245 + 12345) % 2147483648) % n;
+  for (let k = 0; k < 400; k++) { const c = [], w = []; for (let i = 0; i < 5; i++) c.push({ id: 'R' + i, t: 'R', x: rnd(9), y: rnd(9), r: rnd(4), p: defaults('R') }); for (let i = 0; i < 9; i++) { const x = rnd(9), y = rnd(9), l = 1 + rnd(6); w.push(rnd(2) ? [x, y, x + l, y] : [x, y, x, y + l]); }
+    const part = (ws) => { const A = analyzeNet({ c, w: ws }), id = new Map(); return A.pins.map(q => { const n = A.netOf[q.a]; if (!id.has(n)) id.set(n, id.size); return id.get(n); }).join(); }, cells = (ws) => [...new Set(ws.flatMap(([a, b, c, d]) => { const o = []; for (let x = Math.min(a, c); x <= Math.max(a, c); x++) for (let y = Math.min(b, d); y <= Math.max(b, d); y++) { if (x < Math.max(a, c)) o.push(`h${x},${y}`); if (y < Math.max(b, d)) o.push(`v${x},${y}`); } return o; }))].sort().join(), m = mergeOverlap(w);
+    if (part(m) !== part(w) || cells(m) !== cells(w) || mergeOverlap(m) !== m) { ok(false, `まとめた配線 ${JSON.stringify(w)}`); break; } if (k === 399) ok(true, 'まとめた配線'); }
+  { const e = Object.create(Editor.prototype); e.doc = docFrom('R1 R 6 0 0'); ok(String(e.lead([5, 0])) === '4,0' && String(e.lead([7, 0])) === '8,0' && e.lead([6, 1]) === null && String(e.snap([6.9, 0.2])) === '8,0', '足の途中は端子に吸い寄せる'); } }
 // ---- オシロのトリガ：画面を描き直しても同じ位相で止まる。向き・レベル・元の CH・AC 結合
 { const TAU = 2 * Math.PI, mk = (set, ...f) => { const s = Object.create(Scope.prototype); Object.assign(s, { trig: true, win: 1, last: null, set: { src: 0, slope: 1, level: null, ...set } }); s.go = (e, ac = []) => { s.t = []; for (let i = Math.round((e - 2.3) * 1000); i <= e * 1000; i++) s.t.push(i / 1000); s.ch = f.map((g, k) => ({ y: s.t.map(g), ac: !!ac[k] })); s.ch.forEach(c => { c.off = c.ac ? s.dc(c.y) : 0; }); s.t0 = s.startT(); return s; }; return s; };
   const W = { '正弦波': [x => Math.sin(TAU * 5 * x), 0.2], '1周期に何度も横切る': [x => Math.sin(TAU * 5 * x) + 0.9 * Math.sin(TAU * 35 * x), 0.2], '振幅変調': [x => (1 + 0.8 * Math.sin(TAU * 2 * x)) * Math.sin(TAU * 20 * x), 0.5], '幅の違う2つのパルス': [x => { const p = (x * 4) % 1; return (p > 0.1 && p < 0.2) || (p > 0.35 && p < 0.65) ? 1 : 0; }, 0.25] };

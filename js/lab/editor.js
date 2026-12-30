@@ -1,5 +1,5 @@
 // 回路図エディタ：部品を置く・動かす・回す・つなぐ・消す・元に戻す。指・ペン・マウス・キーボードで使える
-import { G, PARTS, CATS, boxOf, rot, pinPos, defaults } from './parts.js';
+import { G, PARTS, CATS, boxOf, rot, pinPos, leadPos, defaults } from './parts.js';
 import { compSVG, wireSVG, bounds, staticSVG } from './draw.js';
 import { analyzeNet, onSeg } from './net.js';
 const clone = (d) => JSON.parse(JSON.stringify(d));
@@ -19,7 +19,7 @@ export function cleanDoc(d) {
     ids.add(id); out.c.push({ id, t: c.t, x: c.x, y: c.y, r: PARTS[c.t].fixed ? 0 : (c.r & 3) || 0, p });
   }
   for (const w of Array.isArray(d && d.w) ? d.w.slice(0, 1500) : []) if (Array.isArray(w) && w.length === 4 && w.every(I) && !(w[0] === w[2] && w[1] === w[3])) out.w.push(w.slice());
-  return out;
+  out.w = mergeOverlap(out.w); return out;
 }
 export function newId(doc, t) { const pre = PARTS[t].pre, used = new Set(doc.c.map(c => c.id)); if (t === 'IN' || t === 'OUT') { const abc = t === 'IN' ? 'ABCDEFGH' : 'YZWVUTSR'; for (const x of abc) if (!used.has(x)) return x; } for (let i = 1; ; i++) if (!used.has(pre + i)) return pre + i; }
 
@@ -52,7 +52,7 @@ export class Editor {
   // ---------- 変更と履歴
   mark() { this.undoS.push(JSON.stringify(this.doc)); if (this.undoS.length > 100) this.undoS.shift(); this.redoS = []; }
   changed(kind = 'shape') { this.tidy(); this.render(); this.onChange(this.doc, kind); this.onStatus(); }
-  tidy() { const seen = new Set(); this.doc.w = this.doc.w.filter(w => { if (w[0] === w[2] && w[1] === w[3]) return false; const k = w[0] < w[2] || (w[0] === w[2] && w[1] < w[3]) ? w.join() : [w[2], w[3], w[0], w[1]].join(); if (seen.has(k)) return false; seen.add(k); return true; }); }
+  tidy() { const seen = new Set(); this.doc.w = this.doc.w.filter(w => { if (w[0] === w[2] && w[1] === w[3]) return false; const k = w[0] < w[2] || (w[0] === w[2] && w[1] < w[3]) ? w.join() : [w[2], w[3], w[0], w[1]].join(); if (seen.has(k)) return false; seen.add(k); return true; }); const m = mergeOverlap(this.doc.w); if (m !== this.doc.w) { this.doc.w = m; if (this.sel && this.sel.w != null) this.sel = null; } }
   load(doc, { keep = false } = {}) { if (keep) this.mark(); else { this.undoS = []; this.redoS = []; } this.doc = cleanDoc(doc); this.select(null); this.render(); this.fit(); this.onChange(this.doc, 'load'); this.onStatus(); }
   undo() { if (!this.undoS.length) return; this.redoS.push(JSON.stringify(this.doc)); this.doc = JSON.parse(this.undoS.pop()); this.select(null); this.render(); this.onChange(this.doc, 'shape'); this.onStatus(); }
   redo() { if (!this.redoS.length) return; this.undoS.push(JSON.stringify(this.doc)); this.doc = JSON.parse(this.redoS.pop()); this.select(null); this.render(); this.onChange(this.doc, 'shape'); this.onStatus(); }
@@ -144,7 +144,7 @@ export class Editor {
     const p = this.pos(e), g = p.map(Math.round), h = this.hit(p, e.pointerType === 'touch');
     const d = this.drag = { kind: 'pan', p0: p, s0: [e.offsetX, e.offsetY], v0: { ...this.view }, h, moved: false };
     if (e.button === 1) return;
-    if (this.tool === 'wire') { d.kind = 'wire'; d.a = this.wstart || (h && h.pin) || g; return; }
+    if (this.tool === 'wire') { d.kind = 'wire'; d.a = this.wstart || (h && h.pin) || this.lead(g) || g; return; }
     if (this.tool === 'del' || typeof this.tool === 'object') { d.kind = 'tap'; return; }
     if (h && h.pin) { d.kind = 'wire'; d.a = h.pin; d.fromPin = true; return; }
     if (h && h.c) { d.kind = 'move'; d.c = h.c; d.o = [h.c.x, h.c.y]; d.base = JSON.stringify(this.doc); }
@@ -172,7 +172,9 @@ export class Editor {
       this.doc = JSON.parse(d.base); const n = this.comp(d.c.id), a = pinPos(n); n.x = x; n.y = y; this.follow(a, pinPos(n), n); this.tidy(); this.render();
     }
   }
-  snap(p) { let b = null; for (const c of this.doc.c) for (const q of pinPos(c)) { const d = Math.hypot(q[0] - p[0], q[1] - p[1]); if (d < 0.9 && (!b || d < b.d)) b = { d, q }; } return b && b.q; }
+  snap(p) { let b = null; for (const c of this.doc.c) for (const q of pinPos(c)) { const d = Math.hypot(q[0] - p[0], q[1] - p[1]); if (d < 0.9 && (!b || d < b.d)) b = { d, q }; } return b ? b.q : this.lead(p.map(Math.round)); }
+  // 部品の足の途中なら、その足の端子
+  lead([x, y]) { for (const c of this.doc.c) for (const [a, b, i] of leadPos(c)) if (a === x && b === y) return pinPos(c)[i]; return null; }
   ghostWire(a, b, hz = true) { this.ghost.innerHTML = route(a, b, hz).map(w => wireSVG(w, -1)).join('') + `<circle class="pinmark" cx="${b[0] * G}" cy="${b[1] * G}" r="4"/>`; }
   up(e, cancel) {
     if (!this.ptr.delete(e.pointerId)) return;
@@ -184,7 +186,7 @@ export class Editor {
       this.ghost.innerHTML = '';
       if (d.moved && d.b) { const r = route(d.a, d.b, d.hz); this.wstart = null; if (r.length) { this.mark(); this.doc.w.push(...r); this.changed(); } return; }
       if (this.tool === 'wire') {   // 始点と終点を順にタップしてもつなげる
-        const q = (d.h && d.h.pin) || g;
+        const q = (d.h && d.h.pin) || this.lead(g) || g;
         if (this.wstart) { const r = route(this.wstart, q, true); this.wstart = null; if (r.length) { this.mark(); this.doc.w.push(...r); this.changed(); } } else { this.wstart = q; this.ghostWire(q, q); this.onStatus(); }
         return;
       }
@@ -231,6 +233,20 @@ export function route(a, b, hz = true) {
   if (a[0] === b[0] && a[1] === b[1]) return [];
   if (a[0] === b[0] || a[1] === b[1]) return [[...a, ...b]];
   const m = hz ? [b[0], a[1]] : [a[0], b[1]]; return [[...a, ...m], [...m, ...b]];
+}
+// 同じ直線の上で重なっている配線を、重なりのない配線にまとめる（電流が2本に分かれて表示されないように）。重なりがなければ元の並びをそのまま返す
+export function mergeOverlap(ws) {
+  const ax = (w) => (w[1] === w[3] ? 0 : w[0] === w[2] ? 1 : -1), lo = (w, k) => Math.min(w[k], w[k + 2]), hi = (w, k) => Math.max(w[k], w[k + 2]);
+  const over = (a, b) => { const k = ax(a); return k >= 0 && k === ax(b) && a[1 - k] === b[1 - k] && Math.min(hi(a, k), hi(b, k)) > Math.max(lo(a, k), lo(b, k)); };
+  if (!ws.some((a, i) => ws.some((b, j) => j > i && over(a, b)))) return ws;
+  const rest = ws.slice(), out = [];
+  while (rest.length) {
+    const g = [rest.shift()]; for (let i = 0; i < g.length; i++) for (let j = rest.length - 1; j >= 0; j--) if (over(g[i], rest[j])) g.push(...rest.splice(j, 1));
+    if (g.length === 1) { out.push(g[0]); continue; }
+    const k = ax(g[0]), c = g[0][1 - k], cut = [...new Set(g.flatMap(w => [w[k], w[k + 2]]))].sort((a, b) => a - b);
+    for (let i = 0; i + 1 < cut.length; i++) out.push(k ? [c, cut[i], c, cut[i + 1]] : [cut[i], c, cut[i + 1], c]);
+  }
+  return joinWires(out);
 }
 // まっすぐ続く2本の配線を1本にする（継ぎ目を別の配線が横切っているときは、つながりが変わるのでそのまま）
 function joinWires(ws) {

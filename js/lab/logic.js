@@ -1,5 +1,5 @@
 // デジタル回路の計算。値は 0・1・X（不定）。どの素子も入力の変化から 1τ（ゲート遅延）後に出力が変わる
-import { analyzeNet } from './net.js';
+import { analyzeNet, touching } from './net.js';
 import { PARTS } from './parts.js';
 export const X = 'X';
 const not = (a) => (a === X ? X : a ? 0 : 1);
@@ -41,6 +41,7 @@ export class Logic {
     const fl = [...new Set(this.U.filter(u => u.in.some(i => !drv[i])).map(u => u.c.id))];
     if (fl.length) this.warn.push(`入力がつながっていません（値は X になります）：${fl.join('、')}`);
     const bad = [...new Set(this.U.filter(u => u.out.some(o => drv[o] > 1)).map(u => u.c.id))];
+    this.warn.push(...touching(doc, A));
     if (bad.length) this.warn.push(`出力どうしがつながっています：${bad.join('、')}`);
     this.reset();
   }

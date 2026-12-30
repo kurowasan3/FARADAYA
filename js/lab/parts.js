@@ -99,6 +99,18 @@ export const pinsOf = (c) => { const d = PARTS[c.t]; return typeof d.pins === 'f
 export const boxOf = (c) => { const d = PARTS[c.t]; return typeof d.box === 'function' ? d.box(c.p) : d.box; };
 export const rot = ([x, y], r) => (r === 1 ? [-y, x] : r === 2 ? [-x, -y] : r === 3 ? [y, -x] : [x, y]);
 export const pinPos = (c) => pinsOf(c).map(p => { const [x, y] = rot(p, c.r || 0); return [c.x + x, c.y + y]; });
+// 記号の線（端子からのびる足など）の上にある、端子でない格子点 [x, y, いちばん近い端子の番号]。配線の端がここに触れると、つながって見えるのにつながらない
+const LEADS = new Map();
+export function leadPos(c) {
+  const s = PARTS[c.t].sym(c.p), pins = pinsOf(c), k = c.t + pins.length;
+  if (!LEADS.has(k)) {
+    const on = new Map(), add = (x0, y0, x1, y1) => { if (x0 !== x1 && y0 !== y1) return; for (let x = Math.ceil((Math.min(x0, x1) - 4) / G); x * G <= Math.max(x0, x1) + 4; x++) for (let y = Math.ceil((Math.min(y0, y1) - 4) / G); y * G <= Math.max(y0, y1) + 4; y++) if (x0 === x1 ? x * G === x0 : y * G === y0) on.set(`${x},${y}`, [x, y]); };
+    for (const [, d] of s.matchAll(/ d="([^"]+)"/g)) { let x = NaN, y = NaN; for (const [, o, a] of d.matchAll(/([A-Za-z])([^A-Za-z]*)/g)) { const n = (a.match(/-?[\d.]+/g) || []).map(Number), p = [x, y]; if (o === 'M' || o === 'L') [x, y] = n; else if (o === 'H') x = n[0]; else if (o === 'V') y = n[0]; else { x = y = NaN; } if (o !== 'M' && Number.isFinite(p[0] + p[1] + x + y)) add(...p, x, y); } }
+    const near = ([x, y]) => pins.map((q, i) => [Math.hypot(q[0] - x, q[1] - y), i]).sort((a, b) => a[0] - b[0])[0];
+    LEADS.set(k, [...on.values()].map(p => [...p, ...near(p)]).filter(p => p[2] > 0 && p[2] <= 2 && (p[0] === pins[p[3]][0] || p[1] === pins[p[3]][1])).map(([x, y, , i]) => [x, y, i]));
+  }
+  return LEADS.get(k).map(([a, b, i]) => { const [x, y] = rot([a, b], c.r || 0); return [c.x + x, c.y + y, i]; });
+}
 export function defaults(t) { const p = {}; for (const q of PARTS[t].params) p[q.key] = q.def; return p; }
 
 // 部品 → エンジンの素子（端子の順はそのまま）
