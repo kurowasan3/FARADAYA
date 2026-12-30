@@ -5,7 +5,7 @@ import { buildAnalog, analyzeNet, wireFlow, touching } from '../js/lab/net.js';
 import { Logic, truthTable, minimize, sopTeX, X } from '../js/lab/logic.js';
 import { LIB, docFrom, libById } from '../js/lab/library.js';
 import { PARTS, defaults, pinPos, leadPos } from '../js/lab/parts.js';
-import { cleanDoc, Editor, mergeOverlap } from '../js/lab/editor.js';
+import { cleanDoc, cleanSet, Editor, mergeOverlap } from '../js/lab/editor.js';
 import { decodeDoc, encodeDoc } from '../js/lab/lab.js';
 import { parseSI, fmtSI } from '../js/lab/units.js';
 import * as S from '../js/lab/semiphys.js';
@@ -119,6 +119,13 @@ for (const cyc of [2.5, 5, 5.125, 7.13, 39, 45, 100, 240, 300, 500, 600]) {
     const part = (ws) => { const A = analyzeNet({ c, w: ws }), id = new Map(); return A.pins.map(q => { const n = A.netOf[q.a]; if (!id.has(n)) id.set(n, id.size); return id.get(n); }).join(); }, cells = (ws) => [...new Set(ws.flatMap(([a, b, c, d]) => { const o = []; for (let x = Math.min(a, c); x <= Math.max(a, c); x++) for (let y = Math.min(b, d); y <= Math.max(b, d); y++) { if (x < Math.max(a, c)) o.push(`h${x},${y}`); if (y < Math.max(b, d)) o.push(`v${x},${y}`); } return o; }))].sort().join(), m = mergeOverlap(w);
     if (part(m) !== part(w) || cells(m) !== cells(w) || mergeOverlap(m) !== m) { ok(false, `まとめた配線 ${JSON.stringify(w)}`); break; } if (k === 399) ok(true, 'まとめた配線'); }
   { const e = Object.create(Editor.prototype); e.doc = docFrom('R1 R 6 0 0'); ok(String(e.lead([5, 0])) === '4,0' && String(e.lead([7, 0])) === '8,0' && e.lead([6, 1]) === null && String(e.snap([6.9, 0.2])) === '8,0', '足の途中は端子に吸い寄せる'); } }
+// ---- 測定の設定：保存・リンクで往復しても変わらない。読めないものは捨てる
+{ const full = { win: 0.02, speed: 0.005, span: 480, op: true, stop: true, tab: 'dc', mode: 'xy', ch: ['V:V1', 'N:U1.2', 'I:R1'], cpl: ['N:U1.2'], trg: { src: 1, slope: -1, level: 0.25, off: true }, ac: { ch: ['V:C1'], src: 'V1', f0: 1, f1: 1e5 }, dc: { id: 'V1', key: 'v', ch: ['N:U1.2'], log: false, logY: true, a: -8, b: 8, id2: 'R1', key2: 'r', vals2: '1k, 2k' } };
+  const same = (a, b) => { try { const n = (x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([p], [q]) => (p < q ? -1 : 1)).map(([k, v]) => [k, n(v)])) : x); return JSON.stringify(n(a)) === JSON.stringify(n(b)); } catch { return false; } };
+  ok(same(cleanSet(full), full), '測定の設定がそのまま残る'); ok(same(cleanSet(cleanSet(full)), full), '2回通しても同じ');
+  const doc = docFrom(libById.get('rc-step').src), d = decodeDoc(encodeDoc('a', doc, full)); ok(same(d.set, full) && d.doc.c.length === doc.c.length, 'リンクに測定の設定が入る'); ok(same(decodeDoc(encodeDoc('a', doc)).set, {}), '設定のない、これまでのリンクも読める');
+  for (const e of LIB.filter(x => x.kind === 'a')) { const c = cleanSet(e.set); ok(same(c.ch || [], e.set.ch || []) && c.win === e.set.win && c.speed === e.set.speed && c.tab === e.set.tab && !!c.op === !!e.set.op && !!c.stop === !!e.set.stop && (!e.set.dc || c.dc && c.dc.a === e.set.dc.a && c.dc.b === e.set.dc.b && same(c.dc.ch, e.set.dc.ch || [])) && (!e.set.ac || c.ac && c.ac.src === e.set.ac.src && c.ac.f0 === e.set.ac.f0), `${e.id}：例の設定が落ちない`); }
+  for (const x of [null, 5, 'a', [], { win: -1, ch: 'V:R1', trg: 3, ac: 'x', dc: { id: '<b>' } }, { win: Infinity, ch: ['V:<img>', 7], tab: '"><b>', mode: 'zz', ac: { f0: 5, f1: 1, src: '__proto__' } }]) { const c = cleanSet(x); ok(c.win === undefined && !c.ch && !c.tab && !c.mode && !c.dc && !(c.ac && (c.ac.src || c.ac.f0)), `読めない設定を捨てる ${JSON.stringify(x)}`); } }
 // ---- オシロのトリガ：画面を描き直しても同じ位相で止まる。向き・レベル・元の CH・AC 結合
 { const TAU = 2 * Math.PI, mk = (set, ...f) => { const s = Object.create(Scope.prototype); Object.assign(s, { trig: true, win: 1, last: null, set: { src: 0, slope: 1, level: null, ...set } }); s.go = (e, ac = []) => { s.t = []; for (let i = Math.round((e - 2.3) * 1000); i <= e * 1000; i++) s.t.push(i / 1000); s.ch = f.map((g, k) => ({ y: s.t.map(g), ac: !!ac[k] })); s.ch.forEach(c => { c.off = c.ac ? s.dc(c.y) : 0; }); s.t0 = s.startT(); return s; }; return s; };
   const W = { '正弦波': [x => Math.sin(TAU * 5 * x), 0.2], '1周期に何度も横切る': [x => Math.sin(TAU * 5 * x) + 0.9 * Math.sin(TAU * 35 * x), 0.2], '振幅変調': [x => (1 + 0.8 * Math.sin(TAU * 2 * x)) * Math.sin(TAU * 20 * x), 0.5], '幅の違う2つのパルス': [x => { const p = (x * 4) % 1; return (p > 0.1 && p < 0.2) || (p > 0.35 && p < 0.65) ? 1 : 0; }, 0.25] };

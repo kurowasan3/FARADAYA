@@ -54,6 +54,13 @@ await p.locator('#labsave').click(); await p.reload(); await p.waitForSelector('
 // リンクの回路を変えても、前の描きかけが残る（保存済みと同じ回路は残さないので、先に一覧を空にする）
 await p.evaluate(async () => { localStorage.removeItem('faradaya.lab.saves.v1'); const L = await import('./js/lab/library.js'), M = await import('./js/lab/lab.js'); location.hash = '#lab=c:' + M.encodeDoc('a', L.docFrom(L.libById.get('fullwave').src)); });
 await p.waitForFunction(() => document.querySelectorAll('.ed .comp').length > 4); await p.click('#labnew'); await p.waitForTimeout(200); await p.click('#labopen'); ok(/描きかけ \d+\/\d+/.test(await p.locator('.lab-list').innerText()), 'リンクの回路を変えても、前の描きかけが残る'); await p.keyboard.press('Escape'); await done(p, '回路を描く');
+// 測定の設定：元に戻す・開き直しで消えない
+p = await open('#lab', { w: 1360, h: 950 }); { const ch = () => p.locator('.sc-ch tr[data-i] th').allInnerTexts(), td = () => p.locator('.tdiv').innerText();
+  await p.evaluate(async () => { const L = await import('./js/lab/library.js'); localStorage.setItem('faradaya.lab.analog.v1', JSON.stringify(L.docFrom(L.libById.get('rc-lpf').src))); }); await p.reload(); await p.waitForSelector('.lab.ready');
+  const pick = (id) => p.evaluate((id) => { const g = document.querySelector(`.ed .comp[data-id="${id}"]`).getCTM(), r = document.querySelector('.ed-svg').getBoundingClientRect(); return [r.left + g.e, r.top + g.f]; }, id);
+  for (const id of ['R1', 'C1']) { await p.mouse.click(...await pick(id)); await p.click('.lab-prop [data-add=V]'); } await p.click('[data-z="1"]'); await p.click('.modes [data-m=xy]'); const c0 = await ch(), t0 = await td(); ok(c0.length === 2, `チャンネル：${c0}`);
+  await p.mouse.click(...await pick('R1')); await p.keyboard.press('Delete'); ok((await ch()).length === 1, '消した部品のチャンネルは外れる'); await p.keyboard.press('Control+z'); ok(String(await ch()) === String(c0), `元に戻すとチャンネルも戻る：${await ch()}`);
+  await p.reload(); await p.waitForSelector('.lab.ready'); ok(String(await ch()) === String(c0) && await td() === t0 && await p.locator('.modes [data-m=xy].on').count() === 1, `開き直しても残る：${await ch()} ${await td()}`); } await done(p, '測定の設定');
 // 足の途中に触れているだけの配線を知らせる（リンクで開いた図）
 p = await open('#lab', { w: 390 }); await p.evaluate(async () => { const L = await import('./js/lab/library.js'), M = await import('./js/lab/lab.js'); location.hash = '#lab=c:' + M.encodeDoc('a', L.docFrom('V1 V 0 2 1 v=5; R1 R 6 0 0; R2 R 6 4 0; G1 GND 0 4 | 0 0 4 0; 0 4 4 4; 5 0 5 4; 8 0 8 4')); }); await p.waitForFunction(() => document.querySelectorAll('.ed .comp').length === 4); ok(/足の途中/.test(await p.locator('.lab-msg').innerText()), '足の途中に触れた配線の知らせ'); await done(p, '足の途中');
 // 指での配線・拡大（スマホ幅）

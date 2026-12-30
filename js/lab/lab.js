@@ -1,7 +1,7 @@
 // 実験室：回路図エディタ＋シミュレーション＋測定（アナログとデジタル）
 //   createLab(host, { kind:'a'|'d', doc, set, compact, toast, share, save }) → { destroy }
 import { G, PARTS, pinPos, LED_COL, LED_VF, SEG_ON, rot } from './parts.js';
-import { Editor, emptyDoc, cleanDoc, paletteHTML } from './editor.js';
+import { Editor, emptyDoc, cleanDoc, cleanSet, paletteHTML } from './editor.js';
 import { buildAnalog, wireFlow, analyzeNet } from './net.js';
 import { Circuit, logspace, linspace, scopeSpectrum, isFromVf, bodeSummary, sweepMax, sweepBoth, hysteresis } from './engine.js';
 import { Logic, truthTable, minimize, sopTeX, X } from './logic.js';
@@ -13,8 +13,8 @@ const ICO = { select: 'M5 3l14 8-6 2-3 6z', wire: 'M4 18h8V6h8 M4 18m-1.6 0a1.6 
 const COLN = ['CH1', 'CH2', 'CH3', 'CH4'];
 const UNIT = { V: 'V', I: 'A', P: 'W', N: 'V' };
 
-export function encodeDoc(kind, doc) {
-  const d = { k: kind, c: doc.c.map(c => [c.id, c.t, c.x, c.y, c.r || 0, c.p]), w: doc.w };
+export function encodeDoc(kind, doc, set = null) {
+  const d = { k: kind, c: doc.c.map(c => [c.id, c.t, c.x, c.y, c.r || 0, c.p]), w: doc.w, ...(set ? { s: set } : {}) };
   const b = new TextEncoder().encode(JSON.stringify(d)); let s = ''; b.forEach(x => { s += String.fromCharCode(x); });
   return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
@@ -22,7 +22,7 @@ export function decodeDoc(text) {
   try {
     const s = atob(text.replace(/-/g, '+').replace(/_/g, '/')), d = JSON.parse(new TextDecoder().decode(Uint8Array.from(s, c => c.charCodeAt(0))));
     const doc = cleanDoc({ c: (d.c || []).map(a => ({ id: a[0], t: a[1], x: a[2], y: a[3], r: a[4], p: a[5] })), w: d.w });
-    return doc.c.length ? { kind: d.k === 'd' ? 'd' : 'a', doc } : null;
+    return doc.c.length ? { kind: d.k === 'd' ? 'd' : 'a', doc, set: cleanSet(d.s) } : null;
   } catch { return null; }
 }
 
@@ -59,12 +59,17 @@ export function createLab(host, opt) {
   const core = dig ? digital() : analog();
   const ed = new Editor($('.ed'), {
     doc: cleanDoc(opt.doc || emptyDoc()), set: opt.set,
-    onChange: (doc, why, c, key) => { if (!ready) return; core.change(doc, why, c, key); if (opt.save) opt.save(kind, doc); if (why !== 'param') drawProp(); },
+    onChange: (doc, why, c, key) => { if (!ready) return; core.change(doc, why, c, key); if (opt.save) { seenView = JSON.stringify(view()); opt.save(kind, { ...doc, set: view() }, false); } if (why !== 'param') drawProp(); },
     onSelect: (c, s) => { selected = s; if (ready) drawProp(); },
     onTap: (c) => { if (c.t === 'SW' || c.t === 'IN') { const k = c.t === 'SW' ? 'on' : 'v'; ed.setParam(c.id, k, +c.p[k] ? 0 : 1); return true; } return false; },
     onStatus: () => status(),
   });
-  let ready = true;
+  let ready = true, seenView = '';
+  // いまの測定の設定（回路といっしょに保存し、開き直したときに set として渡す）
+  const view = () => cleanSet({ ...core.view(), tab });
+  // 測定の設定だけを変えたときも保存する
+  const keepView = () => setTimeout(() => { if (dead || !opt.save) return; const s = JSON.stringify(view()); if (s !== seenView) { seenView = s; opt.save(kind, { ...ed.doc, set: view() }, true); } });
+  for (const n of ['click', 'change']) host.addEventListener(n, keepView);
   function status() {
     if (!ed) return; const t = ed.tool;
     $$('[data-tool]').forEach(b => { const on = b.dataset.tool === t; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
@@ -114,7 +119,7 @@ export function createLab(host, opt) {
     undo: () => ed.undo(), redo: () => ed.redo(), dup: () => ed.duplicate(), fit: () => ed.fit(), plus: () => ed.zoomAt(1.25), minus: () => ed.zoomAt(0.8),
     rot: () => { if (typeof ed.tool === 'object') ed.placeR = ((ed.placeR || 0) + 1) & 3; else ed.rotateSel(); },
     clear: () => { ed.clear(); toast('すべて消しました（「元に戻す」で戻せます）'); },
-    share: () => opt.share && opt.share(`lab=c:${encodeDoc(kind, ed.doc)}`),
+    share: () => opt.share && opt.share(`lab=c:${encodeDoc(kind, ed.doc, view())}`),
     img: () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([ed.exportSVG()], { type: 'image/svg+xml' })); a.download = 'faradaya-回路図.svg'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); },
     run: () => { if (err) core.restart(); else { running = !running; } runBtn(); }, reset: () => { core.restart(); }, step: () => { running = false; runBtn(); core.one(); },
   };
@@ -134,14 +139,16 @@ export function createLab(host, opt) {
   function analog() {
     let net = null, sim = null, flow = null, ph = null, cph = null, vmax = 5, imax = 1e-9, rev = 0;
     let win = set.win || 5e-3, h = win / 1000, acc = 0, fmax = 0, note = ''; const buf = { t: [], y: new Map() };
-    let probes = (set.ch || []).map(parseProbe).filter(Boolean);
+    let probes = (set.ch || []).map(parseProbe).filter(Boolean), gone = []; for (const p of probes) if ((set.cpl || []).includes(p.key)) p.ac = true;   // gone：部品といっしょに消えたチャンネル（「元に戻す」で戻す）
     function parseProbe(s) { const m = /^([VIPN]):([A-Za-z]\w*)(?:\.(\d))?$/.exec(s); return m ? { k: m[1], id: m[2], pin: +(m[3] || 0), key: s } : null; }
     const read = (p) => { const el = sim && sim.el(p.id); if (!el) return NaN; return p.k === 'N' ? sim.v(el.n[p.pin] ?? -1) : p.k === 'V' ? sim.elV(el) : p.k === 'I' ? sim.elI(el) : sim.elP(el); };
     const pname = (p) => (p.k === 'N' ? `${p.id}.${['a', 'b', 'c', 'd'][p.pin]}の電位` : `${p.id}の${{ V: '電圧', I: '電流', P: '電力' }[p.k]}`);
     function setH() { const fs = net.els.filter(e => (e.k === 'V' || e.k === 'I') && ['sin', 'sq', 'tri', 'saw'].includes(e.p.w)).map(e => e.p.f).filter(f => f > 0); fmax = Math.max(0, ...fs); h = Math.min(win / 1000, ...fs.map(f => 1 / f / 100)); if (win / h > 60000) h = win / 60000; }
-    function rebuild(doc) {
+    function rebuild(doc, why) {
       err = null; net = buildAnalog(doc); flow = wireFlow(net.A); ph = new Float64Array(net.A.edges.length); cph = new Map();
-      probes = probes.filter(p => net.els.some(e => e.id === p.id)); sim = null; rev++;
+      const live = (p) => net.els.some(e => e.id === p.id); probes.forEach((p, i) => { if (!live(p)) gone.push({ p, i }); }); probes = probes.filter(live);
+      if (why === 'undo') gone = gone.filter(({ p, i }) => { if (!live(p)) return true; if (probes.length < 4 && !probes.some(q => q.key === p.key)) probes.splice(i, 0, p); return false; });
+      sim = null; rev++;
       if (net.empty) { msg(''); clearBuf(); runBtn(); ed.paintFlow(null); return; }
       sim = new Circuit(net.els, net.nn); start();
     }
@@ -156,8 +163,9 @@ export function createLab(host, opt) {
     const C = {
       speed: 1,
       init() { rebuild(ed.doc); },
+      view() { const a = C.acSet, d = C.dcSet, [id, key] = d ? d.x.split('.') : [], [id2, key2] = d && d.x2 ? d.x2.split('.') : []; return { win, op: set.op, stop: set.stop, speed: set.speed, ch: probes.map(p => p.key), cpl: probes.filter(p => p.ac).map(p => p.key), trg: C.trg || set.trg, mode: C.mode, ac: a ? { src: a.src, f0: a.f0, f1: a.f1, ch: [a.out] } : set.ac, dc: d ? { id, key, a: d.a, b: d.b, log: d.log, logY: d.logY, ch: d.outs, id2, key2, vals2: d.vals2 } : set.dc }; },
       change(doc, why, c, key) {
-        if (why !== 'param') { rebuild(doc); if (tab !== 'scope') drawTab(); else if (pane && pane.chips) pane.chips(); return; }
+        if (why !== 'param') { rebuild(doc, why); if (tab !== 'scope') drawTab(); else if (pane && pane.chips) pane.chips(); return; }
         const el = sim && sim.el(c.id); if (!el) return;
         if (c.t === 'LED') { el.p = { ...el.p, vf: LED_VF[c.p.col] }; } else if (c.t === 'VCC') el.p = { w: 'dc', v: c.p.v }; else if (c.t === 'PNP' || c.t === 'PMOS') el.p = { ...c.p, pnp: c.t === 'PNP', pmos: c.t === 'PMOS' }; else el.p = { ...c.p };
         if (el.k === 'C') sim.Q.set(sim.mulB(sim.x, new Float64Array(sim.N)));
@@ -231,7 +239,7 @@ export function createLab(host, opt) {
         const plot = $('.plot', box), fnote = $('.sc-fft', box); let mode = 'yt', fft = null, fkey = ''; scope = new Scope(plot); scope.win = win; scope.setData(buf.t, chs());
         const tdiv = () => { $('.tdiv', box).textContent = `${fmtSI(win / 10, 's')}/div`; }; tdiv();
         // トリガの設定（タブを移っても残す）。レベルを空にすると、振れ幅の中央に自動で合わせる
-        const trg = C.trg = C.trg || { src: 0, slope: 1, level: null };
+        const trg = C.trg = C.trg || { src: 0, slope: 1, level: null, ...set.trg }; $('[data-k="trig"]', box).checked = !trg.off;
         const trgUI = () => {
           if (trg.src >= probes.length) { trg.src = 0; trg.level = null; }
           const q = (k) => $(`[data-k="${k}"]`, box); q('tsrc').innerHTML = probes.map((p, i) => `<option value="${i}" ${i === trg.src ? 'selected' : ''}>${COLN[i]}</option>`).join('');
@@ -240,10 +248,10 @@ export function createLab(host, opt) {
         };
         const chips = () => { trgUI(); const cols = ['今', '振れ幅 Vpp', '平均', '実効値', '周波数', ...(probes.length > 1 ? ['位相（CH1比）'] : [])];
           $('.sc-ch', box).innerHTML = probes.length ? `<table class="mt sct" role="table"><thead role="rowgroup"><tr role="row"><th role="columnheader"></th>${cols.map(c => `<th role="columnheader">${c}</th>`).join('')}<th role="columnheader"></th></tr></thead><tbody role="rowgroup">${probes.map((p, i) => `<tr role="row" data-i="${i}"><th role="rowheader"><i style="background:${CH[i]}"></i>${COLN[i]} ${esc(pname(p))} <button type="button" class="mini2" data-ac="${i}" aria-pressed="${!!p.ac}" aria-label="${esc(pname(p))}を交流分だけにする（AC 結合）">${p.ac ? 'AC' : 'DC'}</button></th>${cols.map(c => `<td role="cell" data-l="${c}"></td>`).join('')}<td role="cell" class="rm"><button type="button" class="mini2" data-rm="${i}" aria-label="${esc(pname(p))}を外す">✕</button></td></tr>`).join('')}</tbody></table><p class="muted small sc-note"></p>` : ''; $$('[data-rm]', box).forEach(b => b.addEventListener('click', () => { const i = +b.dataset.rm; probes.splice(i, 1); if (i === trg.src) { trg.src = 0; trg.level = null; } else if (i < trg.src) trg.src--; clearBuf(); chips(); })); $$('[data-ac]', box).forEach(b => b.addEventListener('click', () => { const i = +b.dataset.ac, p = probes[i]; p.ac = !p.ac; if (i === trg.src) trg.level = null; chs(); chips(); $(`[data-ac="${i}"]`, box).focus(); })); };
-        const setMode = (m) => { mode = m; $$('.modes button', box).forEach(b => { b.classList.toggle('on', b.dataset.m === m); b.setAttribute('aria-pressed', b.dataset.m === m); }); if (fft) { fft.destroy(); fft = null; } fkey = ''; fnote.hidden = m !== 'fft'; $('.sc-ch', box).hidden = m === 'fft'; if (scope) scope.destroy(); if (m === 'fft') { scope = null; fft = new LinePlot(plot, 'スペクトル'); } else { scope = new Scope(plot); scope.mode = m; scope.win = win; scope.trig = $('[data-k="trig"]', box).checked; scope.set = trg; scope.setData(buf.t, chs()); } trgUI(); };
-        setMode('yt'); chips();
+        const setMode = (m) => { mode = C.mode = m; $$('.modes button', box).forEach(b => { b.classList.toggle('on', b.dataset.m === m); b.setAttribute('aria-pressed', b.dataset.m === m); }); if (fft) { fft.destroy(); fft = null; } fkey = ''; fnote.hidden = m !== 'fft'; $('.sc-ch', box).hidden = m === 'fft'; if (scope) scope.destroy(); if (m === 'fft') { scope = null; fft = new LinePlot(plot, 'スペクトル'); } else { scope = new Scope(plot); scope.mode = m; scope.win = win; scope.trig = $('[data-k="trig"]', box).checked; scope.set = trg; scope.setData(buf.t, chs()); } trgUI(); };
+        setMode(C.mode || set.mode || 'yt'); chips();
         $$('.modes button', box).forEach(b => b.addEventListener('click', () => setMode(b.dataset.m)));
-        $('[data-k="trig"]', box).addEventListener('change', (e) => { if (scope) scope.trig = e.target.checked; trgUI(); });
+        $('[data-k="trig"]', box).addEventListener('change', (e) => { trg.off = !e.target.checked; if (scope) scope.trig = e.target.checked; trgUI(); });
         const retrig = () => { if (scope) scope.last = null; trgUI(); };
         $('[data-k="tsrc"]', box).addEventListener('change', (e) => { trg.src = +e.target.value; trg.level = null; retrig(); });
         $('[data-k="tslope"]', box).addEventListener('click', () => { trg.slope = -trg.slope; retrig(); });
@@ -299,7 +307,7 @@ export function createLab(host, opt) {
       dc(box) {
         const cand = []; for (const c of ed.doc.c) if (net && net.els.some(e => e.id === c.id)) for (const q of PARTS[c.t].params) if (!q.opts && !['t0', 'v0', 'i0', 'ph', 'd', 'f', 'a', 'off', 'gbw', 'l', 'c'].includes(q.key)) cand.push([`${c.id}.${q.key}`, `${c.id} の${q.label.replace(/（.*/, '')}`]);
         if (!cand.length) { box.innerHTML = '<p class="muted pad">電源や抵抗を置くと、その値を変えたときの特性を調べられます。</p>'; return null; }
-        const D = set.dc, s = C.dcSet = C.dcSet || { x: D && `${D.id}.${D.key}`, a: D?.a ?? 0, b: D?.b ?? 10, log: !!D?.log, outs: (D?.ch || []).slice(), x2: D?.id2 ? `${D.id2}.${D.key2}` : '', vals2: D?.vals2 || '', logY: false };
+        const D = set.dc, s = C.dcSet = C.dcSet || { x: D && `${D.id}.${D.key}`, a: D?.a ?? 0, b: D?.b ?? 10, log: !!D?.log, outs: (D?.ch || []).slice(), x2: D?.id2 ? `${D.id2}.${D.key2}` : '', vals2: D?.vals2 || '', logY: !!D?.logY };
         if (!cand.some(c => c[0] === s.x)) { const S = srcs().filter(e => ed.comp(e.id)?.t !== 'VCC'), v = S.find(e => e.p.w && e.p.w !== 'dc') || S[0]; s.x = (v && cand.find(c => c[0] === `${v.id}.v`) || cand[0])[0]; } if (s.x2 && !cand.some(c => c[0] === s.x2)) s.x2 = '';
         const ids = new Set(net.els.map(e => e.id)); s.outs = s.outs.filter(o => ids.has(o.split(/[:.]/)[1])); const opts = outOpts(s.outs[0]); if (!s.outs.length) s.outs = [(opts.find(o => !o[0].includes(s.x.split('.')[0])) || opts[0])[0]];
         box.innerHTML = `<div class="an-ctl"><label>横軸${selHTML('x', cand, s.x)}</label><label>範囲<input data-k="a" value="${fmtSI(s.a).replace(' ', '').replace('−', '-')}"></label><label>〜<input data-k="b" value="${fmtSI(s.b).replace(' ', '')}"></label><label>縦軸${selHTML('out', opts, s.outs[0])}</label><label class="ck"><input type="checkbox" data-k="log" ${s.log ? 'checked' : ''}> 横軸を対数に</label><label class="ck"><input type="checkbox" data-k="logY" ${s.logY ? 'checked' : ''}> 縦軸を対数に</label></div>
@@ -353,12 +361,12 @@ export function createLab(host, opt) {
 
   // ================================================================ デジタル
   function digital() {
-    let L = null, acc = 0, trace = [], span = 240, rate = set.speed || 20;
+    let L = null, acc = 0, trace = [], span = set.span || 240, rate = set.speed || 20;
     const sig = () => ed.doc.c.filter(c => ['IN', 'CLK', 'OUT'].includes(c.t)).sort((a, b) => ({ CLK: 0, IN: 1, OUT: 2 }[a.t] - { CLK: 0, IN: 1, OUT: 2 }[b.t]) || a.id.localeCompare(b.id, 'en', { numeric: true }));
     const val = (c) => (c.t === 'OUT' ? L.inOf(c)[0] : L.outOf(c)[0]);
     const rec = () => { trace.push(sig().map(val)); if (trace.length > 4000) trace.splice(0, 1000); };
     const C = {
-      speed: 1, init() { C.build(); },
+      speed: 1, init() { C.build(); }, view: () => ({ span, speed: set.speed }),
       build() { err = null; L = new Logic(ed.doc); trace = []; msg(L.warn.join('。')); if (L.U.length) { rec(); paint(); } else ed.paintWires(null); runBtn(); },
       change(doc, why, c) { if (why === 'param') { if (c.t === 'IN' || c.t === 'CLK') { const u = L.U.find(u => u.c.id === c.id); if (u) u.c = c; } return; } C.build(); if (pane && pane.dirty) pane.dirty(); },
       restart() { running = true; C.build(); }, one() { L.step(); rec(); paint(); }, addProbe() {},
@@ -409,5 +417,5 @@ export function createLab(host, opt) {
   core.init(); status(); drawProp(); runBtn(); drawTab();
   host.classList.add('ready');
   raf = requestAnimationFrame(loop);
-  return { ed, core, get sim() { return core.sim; }, destroy() { dead = true; cancelAnimationFrame(raf); if (pane && pane.destroy) pane.destroy(); ed.destroy(); } };
+  return { ed, core, view, get sim() { return core.sim; }, destroy() { dead = true; cancelAnimationFrame(raf); if (pane && pane.destroy) pane.destroy(); ed.destroy(); } };
 }

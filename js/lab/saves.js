@@ -1,6 +1,6 @@
 // 描いた回路の保存（この端末の中だけ。同期しない）。画面には触らない（Node で試せるよう、保存先 storage を受け取る）
 //   方針：描いた回路を黙って消さない。上書きの前に控えを残し、入りきらないときは断る
-import { cleanDoc } from './editor.js';
+import { cleanDoc, cleanSet } from './editor.js';
 import { LIB, docFrom } from './library.js';
 
 export const LABKEY = { a: 'faradaya.lab.analog.v1', d: 'faradaya.lab.digital.v1' };   // 描きかけの回路（種類ごとに1つ）
@@ -8,6 +8,7 @@ export const SAVES = 'faradaya.lab.saves.v1';   // 名前を付けて保存し�
 export const SAVE_MAX = 50, AUTO_MAX = 5;       // 全体の上限／自動で残す描きかけ（種類ごとに新しい順）
 
 const sig = (doc) => { const d = cleanDoc(doc); return JSON.stringify([d.c, d.w]); };
+const withSet = (c, doc) => { const s = cleanSet(doc.set); return Object.keys(s).length ? { ...c, set: s } : c; };   // 測定の設定もいっしょに
 const filled = (doc) => cleanDoc(doc).c.length > 0;
 let examples = null;
 const isExample = (s) => (examples ||= new Set(LIB.map(x => sig(docFrom(x.src))))).has(s);
@@ -59,14 +60,14 @@ export function createSaves(storage, now = () => Date.now()) {
     const put = (name, kind, doc, t) => {
       const c = cleanDoc(doc), key = kind + sig(c); if (seen.has(key)) return;
       if (a.length >= SAVE_MAX) { left++; return; }
-      seen.add(key); a.push({ name: unique(a, kind, String(name).slice(0, 40)), kind, doc: c, t: Number.isFinite(t) ? t : now() }); added++;
+      seen.add(key); a.push({ name: unique(a, kind, String(name).slice(0, 40)), kind, doc: withSet(c, doc), t: Number.isFinite(t) ? t : now() }); added++;
     };
     for (const x of Array.isArray(d.saves) ? d.saves.slice(0, 1000) : []) if (usable(x)) put(x.name, x.kind, x.doc, x.t);
     const direct = [];
     for (const kind of ['a', 'd']) {
       const m = d.mine && d.mine[kind]; if (!m || !filled(m)) continue;
       const cur = mine(kind);
-      if (!cur) direct.push([kind, cleanDoc(m)]); else if (sig(cur) !== sig(m) && !isExample(sig(m))) put('ファイルの描きかけ', kind, m);
+      if (!cur) direct.push([kind, withSet(cleanDoc(m), m)]); else if (sig(cur) !== sig(m) && !isExample(sig(m))) put('ファイルの描きかけ', kind, m);
     }
     if (added && !write(SAVES, a)) { left += added; added = 0; }
     for (const [kind, doc] of direct) if (setMine(kind, doc)) added++; else left++;

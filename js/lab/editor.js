@@ -21,6 +21,18 @@ export function cleanDoc(d) {
   for (const w of Array.isArray(d && d.w) ? d.w.slice(0, 1500) : []) if (Array.isArray(w) && w.length === 4 && w.every(I) && !(w[0] === w[2] && w[1] === w[3])) out.w.push(w.slice());
   out.w = mergeOverlap(out.w); return out;
 }
+// 測定の設定（オシロのチャンネル・時間軸・トリガ、周波数応答と DC 掃引の範囲など）を点検する。読めない項目は捨てる
+export function cleanSet(s) {
+  const o = {}; if (!s || typeof s !== 'object' || Array.isArray(s)) return o;
+  const num = (v, a, b) => typeof v === 'number' && v >= a && v <= b, id = (v) => typeof v === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,15}$/.test(v), chs = (a, n) => (Array.isArray(a) ? [...new Set(a.filter(x => typeof x === 'string' && /^[VIPN]:[A-Za-z][A-Za-z0-9_]{0,9}(\.\d)?$/.test(x)))].slice(0, n) : []);
+  if (num(s.win, 1e-12, 1e6)) o.win = s.win; if (num(s.speed, 1e-15, 1e6)) o.speed = s.speed; if (num(s.span, 30, 1920)) o.span = s.span;
+  if (s.op) o.op = true; if (s.stop) o.stop = true; if (id(s.tab)) o.tab = s.tab; if (['xy', 'fft'].includes(s.mode)) o.mode = s.mode;
+  const c = chs(s.ch, 4); if (c.length) o.ch = c; const k = chs(s.cpl, 4).filter(x => c.includes(x)); if (k.length) o.cpl = k;
+  const t = s.trg; if (t && typeof t === 'object') o.trg = { src: Number.isInteger(t.src) && num(t.src, 0, 3) ? t.src : 0, slope: t.slope === -1 ? -1 : 1, level: num(t.level, -1e9, 1e9) ? t.level : null, ...(t.off ? { off: true } : {}) };
+  const a = s.ac; if (a && typeof a === 'object') { o.ac = { ch: chs(a.ch, 1) }; if (id(a.src)) o.ac.src = a.src; if (num(a.f0, 1e-9, 1e15) && num(a.f1, 1e-9, 1e15) && a.f0 < a.f1) { o.ac.f0 = a.f0; o.ac.f1 = a.f1; } }
+  const d = s.dc; if (d && typeof d === 'object' && id(d.id) && id(d.key)) { o.dc = { id: d.id, key: d.key, ch: chs(d.ch, 8), log: !!d.log, logY: !!d.logY }; if (num(d.a, -1e15, 1e15) && num(d.b, -1e15, 1e15) && d.a !== d.b) { o.dc.a = d.a; o.dc.b = d.b; } if (id(d.id2) && id(d.key2)) { o.dc.id2 = d.id2; o.dc.key2 = d.key2; } if (typeof d.vals2 === 'string') o.dc.vals2 = d.vals2.slice(0, 120); }
+  return o;
+}
 export function newId(doc, t) { const pre = PARTS[t].pre, used = new Set(doc.c.map(c => c.id)); if (t === 'IN' || t === 'OUT') { const abc = t === 'IN' ? 'ABCDEFGH' : 'YZWVUTSR'; for (const x of abc) if (!used.has(x)) return x; } for (let i = 1; ; i++) if (!used.has(pre + i)) return pre + i; }
 
 export class Editor {
@@ -54,8 +66,8 @@ export class Editor {
   changed(kind = 'shape') { this.tidy(); this.render(); this.onChange(this.doc, kind); this.onStatus(); }
   tidy() { const seen = new Set(); this.doc.w = this.doc.w.filter(w => { if (w[0] === w[2] && w[1] === w[3]) return false; const k = w[0] < w[2] || (w[0] === w[2] && w[1] < w[3]) ? w.join() : [w[2], w[3], w[0], w[1]].join(); if (seen.has(k)) return false; seen.add(k); return true; }); const m = mergeOverlap(this.doc.w); if (m !== this.doc.w) { this.doc.w = m; if (this.sel && this.sel.w != null) this.sel = null; } }
   load(doc, { keep = false } = {}) { if (keep) this.mark(); else { this.undoS = []; this.redoS = []; } this.doc = cleanDoc(doc); this.select(null); this.render(); this.fit(); this.onChange(this.doc, 'load'); this.onStatus(); }
-  undo() { if (!this.undoS.length) return; this.redoS.push(JSON.stringify(this.doc)); this.doc = JSON.parse(this.undoS.pop()); this.select(null); this.render(); this.onChange(this.doc, 'shape'); this.onStatus(); }
-  redo() { if (!this.redoS.length) return; this.undoS.push(JSON.stringify(this.doc)); this.doc = JSON.parse(this.redoS.pop()); this.select(null); this.render(); this.onChange(this.doc, 'shape'); this.onStatus(); }
+  undo() { if (!this.undoS.length) return; this.redoS.push(JSON.stringify(this.doc)); this.doc = JSON.parse(this.undoS.pop()); this.select(null); this.render(); this.onChange(this.doc, 'undo'); this.onStatus(); }
+  redo() { if (!this.redoS.length) return; this.undoS.push(JSON.stringify(this.doc)); this.doc = JSON.parse(this.redoS.pop()); this.select(null); this.render(); this.onChange(this.doc, 'undo'); this.onStatus(); }
   select(s) { this.sel = s; this.render(); this.onSelect(s && s.id ? this.comp(s.id) : null, s); this.onStatus(); }
   comp(id) { return this.doc.c.find(c => c.id === id) || null; }
   setTool(t) { this.tool = t; this.wstart = null; this.ghost.innerHTML = ''; this.host.dataset.tool = typeof t === 'string' ? t : 'place'; this.onStatus(); }

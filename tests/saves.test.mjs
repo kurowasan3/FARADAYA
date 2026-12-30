@@ -51,6 +51,8 @@ const rs = (s, k = 'a') => s.list(k).map(x => x.doc.c[0].p.r);
   const b = mk().s, r = b.merge(file.circuits);
   ok(r.added === 3 && r.left === 0 && b.mine('a').c[0].p.r === 20 && b.has('a', '共通') && b.has('d', 'もう片方'), '新しい端末に、保存した回路と描きかけが移る');
   ok(b.merge(file.circuits).added === 0, 'もう一度読み込んでも増えない');
+  { const x = mk().s, set = { win: 0.02, ch: ['V:R1'] }; x.add('設定つき', 'a', { ...R(40), set }); x.setMine('a', { ...R(41), set: { ...set, junk: 1 } }); const y = mk().s; y.merge(JSON.parse(JSON.stringify(x.dump())));
+    ok(y.list('a')[0].doc.set.win === 0.02 && y.list('a')[0].doc.set.ch[0] === 'V:R1' && y.mine('a').set.win === 0.02 && !('junk' in y.mine('a').set), '測定の設定もバックアップで移る'); x.setMine('a', { ...R(40), set: { win: 1 } }); ok(x.keepMine('a').kept === null, '設定だけが違う回路は、別の回路として控えを増やさない'); }
   const c = mk().s; c.add('共通', 'a', R(11)); c.setMine('a', R(30)); c.merge(file.circuits);
   ok(c.mine('a').c[0].p.r === 30 && c.list('a').find(x => x.name === '共通').doc.c[0].p.r === 11, '今ある回路・描きかけは置き換えない');
   ok(rs(c).includes(10) && rs(c).includes(20), 'ファイルの分は別の名前で足す');

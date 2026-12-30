@@ -25,7 +25,7 @@ import * as M_SOL from './solution.js';
 import { staticSVG } from './lab/draw.js';
 import { LIB, libById, docFrom } from './lab/library.js';
 import { createLab, decodeDoc } from './lab/lab.js';
-import { cleanDoc, emptyDoc } from './lab/editor.js';
+import { cleanDoc, cleanSet, emptyDoc } from './lab/editor.js';
 import { createSemi } from './lab/semi.js';
 import { createSaves, SAVE_MAX, AUTO_MAX } from './lab/saves.js';
 import { CARDS, cardById, problemById, unitById, subjectById } from './content.js';
@@ -37,7 +37,7 @@ import {
 import { techMastery, techCandidates, masterChecklist, makeCtx, transferTargets, transferWhy, MASTER, STATUS, TRANSFER, TRANSFER_KIND } from './mastery.js';
 import { currentView, archivedOf, logTag, statTag, currentStat, isCurrentLog } from './revisions.js';
 
-const VERSION = '0.1.23';
+const VERSION = '0.1.24';
 const KEY = 'faradaya.v1';
 let sync = null, syncApplying = false, syncStatus = null;   // アカウントと同期（initSync で用意）
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -2545,7 +2545,7 @@ function renderLab(arg) {
   if (arg.startsWith('c:') && !shared) toast('リンクの回路を読めませんでした');
   const kind = ex ? ex.kind : shared ? shared.kind : arg === 'logic' ? 'd' : 'a', mine = saves.mine(kind);
   const first = LIB.find(x => x.kind === kind);
-  const start = ex ? { doc: docFrom(ex.src), set: ex.set } : shared ? { doc: shared.doc, set: {} } : mine ? { doc: mine, set: mine.set || {} } : { doc: docFrom(first.src), set: first.set };
+  const start = ex ? { doc: docFrom(ex.src), set: ex.set } : shared ? { doc: shared.doc, set: shared.set } : mine ? { doc: mine, set: cleanSet(mine.set) } : { doc: docFrom(first.src), set: first.set };
   const groups = [...new Set(LIB.filter(x => x.kind === kind).map(x => x.group))];
   view.innerHTML = `<div class="lab-page fade-in">${labNav(kind)}
     <div class="lab-head"><div><h1>${ex ? esc(ex.title) : kind === 'd' ? '論理回路の実験室' : '回路の実験室'}</h1>${ex ? `<p class="sub">${esc(ex.note)}</p>` : '<p class="sub">回路を描くと、そのまま動きます。例から始めて、値やつなぎ方を変えてみましょう。</p>'}</div>
@@ -2555,7 +2555,8 @@ function renderLab(arg) {
   let lab = null, own = !shared, warned = false;   // own：画面の回路が、保存してある描きかけそのもの
   const kept = (r) => { if (r.kept) toast(`前の描きかけを「${r.kept}」として残しました`); };
   // 編集のたびの自動保存。リンクの回路を初めて変えたときは、前の描きかけを残してから切り替える（残せなければ保存しない）
-  const auto = (k, d) => {
+  const auto = (k, d, viewOnly) => {
+    if (viewOnly && (!own || !saves.mine(k))) return;   // 見ているだけの回路では、測定の設定を変えても描きかけを置き換えない
     if (!own) {
       const r = saves.keepMine(k, d);
       if (!r.ok) { if (!warned) toast(`前の描きかけを守るため、この回路は自動保存していません。${r.reason === 'full' ? FULL_MSG : '保存領域がいっぱいです'}`); warned = true; return; }
@@ -2571,14 +2572,14 @@ function renderLab(arg) {
   $('#labsave').addEventListener('click', () => {
     const name = (prompt('保存する名前', ex ? ex.title : '') || '').trim().slice(0, 40);
     if (!name || (saves.has(kind, name) && !confirm(`「${name}」は保存してあります。今の回路で置き換えますか？`))) return;
-    const r = saves.add(name, kind, lab.ed.doc);
+    const r = saves.add(name, kind, { ...lab.ed.doc, set: lab.view() });
     toast(r.ok ? '保存しました（この端末の中だけ）' : r.reason === 'full' ? FULL_MSG : '保存できませんでした');
   });
   $('#labopen').addEventListener('click', () => openLabList(kind, groups, (d) => {
     const r = saves.keepMine(kind, d);
     if (!r.ok && !confirm('前の描きかけを残す場所がありません。上書きして開きますか？')) return;
     saves.setMine(kind, d); own = true;
-    if (ex) location.hash = kind === 'd' ? '#lab=logic' : '#lab'; else mount(d, {});
+    if (ex) location.hash = kind === 'd' ? '#lab=logic' : '#lab'; else mount(d, cleanSet(d.set));
     kept(r);
   }));
 }
