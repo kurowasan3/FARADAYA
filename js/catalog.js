@@ -3,7 +3,7 @@ import { PROBLEMS as BUILTIN, cardById, problemById as builtinById, unitOf as bu
 import { retrievability, dueAt, TARGET_R } from './scheduler.js';
 import { resultOf } from './records.js';
 
-export const FILE_VERSION = '0.1.16';
+export const FILE_VERSION = '0.1.17';
 
 // 難易度（問題管理表と同じ6段階。0=基礎 は v0.6 で追加。v0.15 で 3〜5 の名前を変更）
 export const LEVELS = { 0: '基礎', 1: '標準', 2: '演習', 3: '院試', 4: '院試難関' };
@@ -140,14 +140,17 @@ export function pool({ fields = null, levels = null } = {}) {
   return ENTRIES.filter(e => (!fs || fs.has(e.f)) && (!ls || ls.has(e.lv)));
 }
 
-// 単元が連続しないように並べる（交互練習）
-function interleave(list) {
-  const out = [], rest = list.slice();
+// 同じ分野が続かないように並べる（交互練習）。渡された順をなるべく保ち、続くのが避けられないとき（1つの分野が半分を超える）だけ続ける
+//   残りの過半数を占める分野を後回しにすると最後に固まるので、そうなる前にその分野から出す
+export function interleave(list) {
+  const out = [], rest = list.slice(), left = {};
+  for (const e of rest) left[e.f] = (left[e.f] || 0) + 1;
   while (rest.length) {
     const prev = out.length ? out[out.length - 1].f : null;
-    let i = rest.findIndex(e => e.f !== prev);
+    const big = Object.keys(left).find(f => 2 * left[f] > rest.length);
+    let i = big && big !== prev ? rest.findIndex(e => e.f === big) : rest.findIndex(e => e.f !== prev);
     if (i < 0) i = 0;
-    out.push(rest.splice(i, 1)[0]);
+    const [e] = rest.splice(i, 1); left[e.f]--; out.push(e);
   }
   return out;
 }
@@ -176,7 +179,7 @@ export function pickReview(state, { fields = null, size = 8 } = {}) {
   return interleave(dueEntries(state, { fields }).slice(0, size)).map(e => ({ kind: 'problem', pid: e.id }));
 }
 export function nextReviewTime(state) {
-  const ts = Object.values(state.pstat || {}).map(dueAt);
+  const ts = Object.entries(state.pstat || {}).filter(([id]) => entryById.has(id)).map(([, v]) => dueAt(v));   // 今は無い問題は復習に出ない
   return ts.length ? Math.min(...ts) : null;
 }
 
@@ -208,13 +211,13 @@ export function pickToday(state, { levels = null, size = 8, weak = null, weakNam
   const room = () => size - out.length;
   const fieldCap = Math.max(2, Math.ceil(size / 3));
   // 復習以外：1つの分野から1回の3分の1まで、かつ復習と合わせて半分まで
-  const fieldN = (f) => {
-    const nd = out.filter(x => x.tag !== 'due' && x.e.f === f).length, all = out.filter(x => x.e.f === f).length;
-    return all >= dueFieldCap ? Infinity : nd;
+  const fieldFull = (f, got = []) => {   // got：まだ out に入れていない、選びかけの問題
+    const g = got.filter(x => x.f === f).length, nd = out.filter(x => x.tag !== 'due' && x.e.f === f).length, all = out.filter(x => x.e.f === f).length;
+    return nd + g >= fieldCap || all + g >= dueFieldCap;
   };
   // 解法の問題から1問：選んだ難易度の中で、未着手をやさしい順（頻出度の高い順）
   const fromTech = (t, pred = () => true) => {
-    const c = t.main.map(id => entryById.get(id)).filter(e => e && !used.has(e.id) && (!lv || lv.has(e.lv)) && !state.problems[e.id] && fieldN(e.f) < fieldCap && pred(e));
+    const c = t.main.map(id => entryById.get(id)).filter(e => e && !used.has(e.id) && (!lv || lv.has(e.lv)) && !state.problems[e.id] && !fieldFull(e.f) && pred(e));
     c.sort((a, b) => a.lv - b.lv || ((b.v || 2) - (a.v || 2)));
     return c[0] || null;
   };
@@ -242,7 +245,7 @@ export function pickToday(state, { levels = null, size = 8, weak = null, weakNam
       if (!e || used.has(e.id) || got.includes(e)) continue;
       // 未着手が尽きたときは解いたことのある問題も候補になるが、3日以内に解いた問題は出さない
       if (state.problems[e.id] && Date.now() - state.problems[e.id].last < 3 * 86400000) continue;
-      if (fieldN(e.f) + got.filter(x => x.f === e.f).length >= fieldCap) continue;
+      if (fieldFull(e.f, got)) continue;
       got.push(e);
       if (got.length >= n) break;
     }

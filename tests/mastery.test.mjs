@@ -29,4 +29,16 @@ for (const g of [1, 2, 3, 4]) { const s = S.review(null, g, 0); ok(Math.abs(S.re
 { const D0 = Date.now, R0 = Math.random; let seed = 7; Math.random = () => (seed = (seed * 48271) % 2147483647) / 2147483647; const st = fresh(); let few = 0, dup = 0;
   for (let d = 0; d < 120; d++) { Date.now = () => NOW + d * DAY; const c = M.techCandidates(st, T, C.entryById, Date.now(), ctx), p = C.pickToday(st, { size: 8, tech: { ...c, name: (x) => x, transferWhy: () => '' } }); if (p.steps.length < 8) few++; if (new Set(p.steps.map(x => x.pid)).size < p.steps.length) dup++; for (const x of p.steps) put(st, x.pid, d, Math.random() < 0.8 ? 3 : 1, { r: 1 }); }
   Date.now = D0; Math.random = R0; ok(!few && !dup, `8問に足りない日 ${few}・重複 ${dup}`); ok(Object.keys(st.problems).length === C.ENTRIES.length, `着手 ${Object.keys(st.problems).length} / ${C.ENTRIES.length}`); }
+// ---- 並べ方：同じ分野が続くのは、避けられないときだけ（長さ1〜7・3分野のすべての並び）
+const runs = (fs) => fs.reduce((k, f, i) => k + (i && f === fs[i - 1] ? 1 : 0), 0), need = (fs) => { const c = {}; for (const f of fs) c[f] = (c[f] || 0) + 1; return Math.max(0, 2 * Math.max(0, ...Object.values(c)) - 1 - fs.length); };
+{ let miss = 0, lost = 0, moved = 0; for (let L = 0; L <= 7; L++) for (let k = 0; k < 3 ** L; k++) { const src = [...Array(L)].map((_, i) => ({ id: i, f: 'abc'[Math.floor(k / 3 ** i) % 3] })), o = C.interleave(src), fs = o.map(e => e.f); if (runs(fs) > need(fs)) miss++; if (new Set(o).size !== L) lost++; if (!runs(src.map(e => e.f)) && L && need(fs) === 0 && 2 * Math.max(...'abc'.split('').map(x => fs.filter(f => f === x).length)) <= L && o.some((e, i) => e !== src[i])) moved++; }
+  ok(!miss, `避けられるのに同じ分野が続く並び ${miss}`); ok(!lost, `問題の過不足 ${lost}`); ok(!moved, `続いていないのに順を変えた ${moved}`); }
+// ---- 今日の演習：1つの分野は、復習と合わせて半分まで・復習以外は3分の1まで。いろいろな記録で確かめる
+{ const R0 = Math.random; let seed = 11; Math.random = () => (seed = (seed * 48271) % 2147483647) / 2147483647; let half = 0, third = 0, row = 0, few = 0;
+  for (let i = 0; i < 400; i++) { const st = fresh(), f = C.FIELDS[i % C.FIELDS.length].key, size = [4, 6, 8, 15][i % 4], F = (id) => C.entryById.get(id).f, now = Date.now();
+    for (const e of [...C.ENTRIES].sort((a, b) => (b.f === f) - (a.f === f)).slice(0, i % 30)) { const t = now - (1 + Math.random() * 20) * DAY, g = 1 + Math.floor(Math.random() * 4); st.pstat[e.id] = S.review(null, g, t); st.problems[e.id] = { last: t, n: 1 }; st.log.push({ p: e.id, t, g }); }
+    const p = C.pickToday(st, { size, weak: f, weakName: 'x' }), fs = p.steps.map(x => F(x.pid)), top = (l) => Math.max(0, ...C.FIELDS.map(x => l.filter(y => y === x.key).length));
+    if (top(fs) > Math.max(2, Math.ceil(size / 2))) half++; if (top(p.items.filter(x => x.tag !== 'due').map(x => F(x.pid))) > Math.max(2, Math.ceil(size / 3))) third++; if (runs(fs) > need(fs)) row++; if (fs.length < size) few++; }
+  Math.random = R0; ok(!half, `半分を超えた回 ${half}`); ok(!third, `3分の1を超えた回 ${third}`); ok(!row, `避けられるのに続いた回 ${row}`); ok(!few, `数が足りない回 ${few}`); }
+{ const st = fresh(), id = C.ENTRIES[0].id; st.pstat[id] = S.review(null, 4, NOW); const t = C.nextReviewTime(st); st.pstat['無い問題'] = S.review(null, 1, NOW - 99 * DAY); ok(C.nextReviewTime(st) === t && t === NOW + 8 * DAY, '今は無い問題を、次の復習の時期に数えない'); }
 console.log(`${n - bad} / ${n} 件 OK`); if (bad) process.exit(1);
