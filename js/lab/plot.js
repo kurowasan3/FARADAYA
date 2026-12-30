@@ -15,9 +15,10 @@ export class Canvas {
 // 1-2-5 の目盛りで見やすい範囲に
 export const autoScale = (lo, hi, div = 8) => { if (!(hi > lo)) { const m = Math.abs(lo) || 1; lo -= m / 2; hi += m / 2; } const per = nice125((hi - lo) / (div - 1)); const mid = Math.round((hi + lo) / 2 / per) * per; return { per, mid }; };
 
-// 波形が中央の高さを下から上へ横切る時刻。振れ幅の 10 % 下から 10 % 上まで抜けたときだけ数える（小さな速い揺れを数えない）
-export function risings(t, y, i0, i1, lo, hi) {
-  const lv = (lo + hi) / 2, hy = (hi - lo) * 0.1, out = []; if (!(hi - lo > 1e-9 * (1 + Math.abs(hi)))) return out;
+// 波形が高さ lv（省略時は振れ幅の中央）を下から上へ横切る時刻。振れ幅の 10 % 下から 10 % 上まで抜けたときだけ数える（小さな速い揺れを数えない）
+//   lv が端に近いときは、抜ける幅を端までの半分にする。波形が届かない高さなら空
+export function risings(t, y, i0, i1, lo, hi, lv = (lo + hi) / 2) {
+  const hy = Math.min((hi - lo) * 0.1, (hi - lv) / 2, (lv - lo) / 2), out = []; if (!(hi - lo > 1e-9 * (1 + Math.abs(hi))) || !(hy > 0)) return out;
   let armed = false, x = NaN;
   for (let i = i0; i <= i1; i++) {
     if (i > i0 && y[i - 1] < lv && y[i] >= lv) x = t[i - 1] + (t[i] - t[i - 1]) * (lv - y[i - 1]) / (y[i] - y[i - 1]);
@@ -40,26 +41,38 @@ export function periodOf(up, at, end, pp) {
 }
 
 export class Scope extends Canvas {
-  constructor(host) { super(host, 'オシロスコープの波形'); this.ch = []; this.t = []; this.win = 0.01; this.mode = 'yt'; this.trig = true; this.frozen = false; }
+  constructor(host) { super(host, 'オシロスコープの波形'); this.ch = []; this.t = []; this.win = 0.01; this.mode = 'yt'; this.trig = true; this.set = { src: 0, slope: 1, level: null }; this.last = null; this.hit = null; }
   // ch: [{ name, unit, y: [], per, mid, auto }]
   setData(t, ch) { this.t = t; this.ch = ch; }
-  // 表示する区間 [t0, t0+win] の始まり。トリガ：CH1 が振れ幅の中央を下から上へ横切る、いちばん新しい点
+  // 表示する区間 [t0, t0+win] の始まり。トリガ：set.src の CH が高さ set.level（null なら振れ幅の中央）を、set.slope の向き（1：上へ、-1：下へ）に横切る点
+  //   1周期に何度も横切る波形では、前に描いたときと同じ位相の点を選ぶ（選ぶ点が変わると、波形が左右に跳ぶ）。hit：横切る点があったか（null：判定していない）
   startT() {
-    const { t, ch, win } = this, end = t[t.length - 1] ?? 0; if (end <= win) return 0;
-    if (this.trig && ch[0] && ch[0].y.length > 10) {
-      const y = ch[0].y; let lo = Infinity, hi = -Infinity; const i0 = this.idx(end - 2 * win);
-      for (let i = i0; i < y.length; i++) { if (y[i] < lo) lo = y[i]; if (y[i] > hi) hi = y[i]; }
-      const up = risings(t, y, i0, y.length - 1, lo, hi); for (let i = up.length - 1; i >= 0; i--) if (up[i] <= end - win) return up[i];
+    const { t, ch, win } = this, { src = 0, slope = 1, level = null } = this.set || {}, end = t[t.length - 1] ?? 0; this.hit = null; if (end <= win) return 0;
+    const c = ch[src] || ch[0];
+    if (this.trig && c && c.y.length > 10) {
+      const i0 = this.idx(end - 2 * win), z = slope < 0 ? c.y.map(v => -v) : c.y, [lo, hi] = this.range(i0, z.length - 1, z);
+      const up = risings(t, z, i0, z.length - 1, lo, hi, level == null ? undefined : slope * (level + (c.ac ? c.off || 0 : 0))), can = up.filter(x => x <= end - win); this.hit = can.length > 0;
+      if (this.hit) {
+        const p = can.length > 1 ? periodOf(up, (x) => this.at(z, x), end, hi - lo) : null, L = this.last; let x = can[can.length - 1];
+        if (p && L != null) { let best = 0.05; for (let i = can.length - 1; i >= 0 && can[i] > can[can.length - 1] - 1.01 * p.T; i--) { const k = (can[i] - L) / p.T, d = Math.abs(k - Math.round(k)); if (d < best - 1e-3) { best = d; x = can[i]; } } }
+        return this.last = x;
+      }
     }
     return end - win;
+  }
+  // AC 結合で除く直流分：新しい2画面分の、整数周期の平均（周期がわからなければ画面1つ分の平均）
+  dc(y) {
+    const { t, win } = this, n = t.length - 1; if (n < 3) return y[n] || 0; const i0 = this.idx(t[n] - 2 * win), [lo, hi] = this.range(i0, n, y);
+    const p = periodOf(risings(t, y, i0, n, lo, hi), (x) => this.at(y, x), t[n], hi - lo), a = p ? p.a : Math.max(t[0], t[n] - win), b = p ? p.b : t[n]; return this.sum(y, a, b, (x, v, e, w, d) => (v + w) / 2 * d) / (b - a);
   }
   idx(x) { const t = this.t; let a = 0, b = t.length - 1; while (a < b) { const m = (a + b) >> 1; if (t[m] < x) a = m + 1; else b = m; } return a; }
   range(i0, i1, y) { let lo = Infinity, hi = -Infinity; for (let i = i0; i <= i1; i++) { if (y[i] < lo) lo = y[i]; if (y[i] > hi) hi = y[i]; } return [lo, hi]; }
   draw() {
     if (!this.W) return; const g = this.begin(), { W, H, t, ch, win } = this, top = 4, bot = H - 18, h = bot - top, X0 = 4, w = W - 8;
+    for (const c of ch) c.off = c.ac && c.y.length ? this.dc(c.y) : 0;
     const t0 = this.t0 = this.startT(), i0 = Math.max(0, this.idx(t0) - 1), i1 = Math.min(t.length - 1, this.idx(t0 + win) + 1);
     for (const c of ch) if (c.auto !== false && c.y.length) { // 表示の範囲から自動で（小さな揺れで目盛りが変わらないように余裕を見る）
-      const [lo, hi] = this.range(i0, i1, c.y); const span = c.per * 8, want = autoScale(Math.min(0, lo), Math.max(0, hi));
+      const [lo, hi] = this.range(i0, i1, c.y).map(v => v - c.off); const span = c.per * 8, want = autoScale(Math.min(0, lo), Math.max(0, hi));
       if (!c.per || hi > c.mid + span / 2 || lo < c.mid - span / 2 || want.per < c.per / 2.4) Object.assign(c, want);
     }
     g.strokeStyle = '#17353b'; g.lineWidth = 1; g.beginPath(); for (let i = 0; i <= 10; i++) { const x = Math.round(X0 + w * i / 10) + .5; g.moveTo(x, top); g.lineTo(x, bot); } for (let i = 0; i <= 8; i++) { const y = Math.round(top + h * i / 8) + .5; g.moveTo(X0, y); g.lineTo(X0 + w, y); } g.stroke();
@@ -69,14 +82,18 @@ export class Scope extends Canvas {
     g.save(); g.beginPath(); g.rect(X0, top, w, h); g.clip();
     if (this.mode === 'xy' && ch.length > 1) {
       const a = ch[0], b = ch[1]; g.strokeStyle = CH[0]; g.lineWidth = 1.8; g.lineJoin = 'round'; g.beginPath();
-      for (let i = i0; i <= i1; i++) { const x = X0 + w / 2 + (a.y[i] - a.mid) / a.per * w / 10, y = py(b, b.y[i]); i === i0 ? g.moveTo(x, y) : g.lineTo(x, y); } g.stroke(); g.restore();
+      for (let i = i0; i <= i1; i++) { const x = X0 + w / 2 + (a.y[i] - a.off - a.mid) / a.per * w / 10, y = py(b, b.y[i] - b.off); i === i0 ? g.moveTo(x, y) : g.lineTo(x, y); } g.stroke(); g.restore();
       this.text(`X: ${a.name} ${fmtSI(a.per, a.unit)}/div   Y: ${b.name} ${fmtSI(b.per, b.unit)}/div`, X0, H - 5); return;
     }
-    ch.forEach((c, k) => { g.strokeStyle = CH[k]; g.lineWidth = 1.8; g.lineJoin = 'round'; g.beginPath(); for (let i = i0; i <= i1; i++) { const x = X0 + (t[i] - t0) / win * w, y = py(c, c.y[i]); i === i0 ? g.moveTo(x, y) : g.lineTo(x, y); } g.stroke(); });
+    ch.forEach((c, k) => { g.strokeStyle = CH[k]; g.lineWidth = 1.8; g.lineJoin = 'round'; g.beginPath(); for (let i = i0; i <= i1; i++) { const x = X0 + (t[i] - t0) / win * w, y = py(c, c.y[i] - c.off); i === i0 ? g.moveTo(x, y) : g.lineTo(x, y); } g.stroke(); });
     g.restore();
     ch.forEach((c, k) => { const y = py(c, 0); if (y > top && y < bot) { g.fillStyle = CH[k]; g.beginPath(); g.moveTo(X0, y - 4 + k); g.lineTo(X0 + 7, y + k); g.lineTo(X0, y + 4 + k); g.fill(); } });
+    if (this.trig && this.set.level != null) { // 決めたレベル：点線と、横切っていないときの知らせ
+      const k = ch[this.set.src] ? this.set.src : 0, y = Math.min(bot - 1, Math.max(top + 1, py(ch[k], this.set.level))); g.strokeStyle = CH[k]; g.globalAlpha = .7; g.setLineDash([2, 5]); g.beginPath(); g.moveTo(X0, y); g.lineTo(X0 + w, y); g.stroke(); g.setLineDash([]); g.globalAlpha = 1;
+      if (this.hit === false) this.text('トリガ待ち：波形がこのレベルを横切っていません', W / 2, top + 16, '#ff9b6b', 'center');
+    }
     this.text(`${fmtSI(win / 10, 's')}/div`, W - 5, H - 5, '#9fb9bd', 'right'); this.text(`t = ${fmtSI(t0, 's')} 〜`, 5, H - 5);
-    if (this.cursor && t.length) { const x = Math.min(X0 + w, Math.max(X0, this.cursor[0])), tt = t0 + (x - X0) / w * win, i = Math.min(t.length - 1, this.idx(tt)); g.strokeStyle = '#86a7ad'; g.setLineDash([3, 3]); g.beginPath(); g.moveTo(x, top); g.lineTo(x, bot); g.stroke(); g.setLineDash([]); this.box([[`t = ${fmtSI(tt, 's')}`], ...ch.map((c, k) => [`${c.name} ${fmtSI(c.y[i], c.unit)}`, CH[k]])], x, this.cursor[1]); }
+    if (this.cursor && t.length) { const x = Math.min(X0 + w, Math.max(X0, this.cursor[0])), tt = t0 + (x - X0) / w * win, i = Math.min(t.length - 1, this.idx(tt)); g.strokeStyle = '#86a7ad'; g.setLineDash([3, 3]); g.beginPath(); g.moveTo(x, top); g.lineTo(x, bot); g.stroke(); g.setLineDash([]); this.box([[`t = ${fmtSI(tt, 's')}`], ...ch.map((c, k) => [`${c.name} ${fmtSI(c.y[i] - c.off, c.unit)}`, CH[k]])], x, this.cursor[1]); }
   }
   at(y, x) { const { t } = this, i = Math.max(1, this.idx(x)); return y[i - 1] + (y[i] - y[i - 1]) * Math.min(1, Math.max(0, (x - t[i - 1]) / (t[i] - t[i - 1] || 1))); }
   // 時刻 a〜b を、間を直線とみなして足し合わせる。f(時刻, 値, 時刻, 値, 幅)
@@ -85,8 +102,10 @@ export class Scope extends Canvas {
   measure(c) {
     const { t } = this, y = c.y, t0 = this.t0 || 0, i0 = this.idx(t0), i1 = Math.min(t.length - 1, this.idx(t0 + this.win)); if (i1 - i0 < 3) return null;
     const [lo, hi] = this.range(i0, i1, y), end = Math.min(t[i1], t0 + this.win), h = t[i1] - t[i1 - 1];
-    const up = risings(t, y, this.idx(t0 - this.win / 2), i1, lo, hi).filter(x => x >= t0 - h), p = periodOf(up, (x) => this.at(y, x), end, hi - lo), a = p ? p.a : t[i0], b = p ? p.b : end;
-    return { lo, hi, pp: hi - lo, a, b, T: p ? p.T : null, f: p ? 1 / p.T : null, mean: this.sum(y, a, b, (x, v, e, w, d) => (v + w) / 2 * d) / (b - a), rms: Math.sqrt(this.sum(y, a, b, (x, v, e, w, d) => (v * v + v * w + w * w) / 3 * d) / (b - a)) };
+    const per = (z, l, u) => periodOf(risings(t, z, this.idx(t0 - this.win / 2), i1, l, u).filter(x => x >= t0 - h), (x) => this.at(z, x), end, hi - lo);
+    const p = per(y, lo, hi) || per(y.map(v => -v), -hi, -lo), a = p ? p.a : t[i0], b = p ? p.b : end;
+    const mean = this.sum(y, a, b, (x, v, e, w, d) => (v + w) / 2 * d) / (b - a), o = c.ac ? mean : 0;
+    return { lo, hi, pp: hi - lo, a, b, T: p ? p.T : null, f: p ? 1 / p.T : null, mean, rms: Math.sqrt(this.sum(y, a, b, (x, v, e, w, d) => { v -= o; w -= o; return (v * v + v * w + w * w) / 3 * d; }) / (b - a)) };   // AC 結合なら、実効値は交流分だけ
   }
   // c の基本波の、c0 に対する位相 [°]（正が進み）。周波数が違う・周期がわからないときは null
   phase(c0, c, m0, m) {
