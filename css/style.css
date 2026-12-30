@@ -4,7 +4,7 @@
    ライトとダークは別の表で決める（ダークは単純な反転ではない）。
    ====================================================================== */
 :root {
-  --faradaya-version: '0.1.17';
+  --faradaya-version: '0.1.18';
   /* 中立 */
   --bg: #f2f6f6;              /* 地 */
   --surface: #ffffff;         /* カード */
@@ -593,6 +593,7 @@ body.sheet-open { overflow: hidden; }
 .chip.gbtn.fig { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
 .chip.gbtn.fig.locked { opacity: .5; }
 .fig-note { font-size: 13px; margin: 0 0 10px; line-height: 1.6; }
+.gnote { margin-top: 10px; }
 
 /* 頻出度（難易度とは別） */
 .chip.val { background: transparent; border: 1px solid var(--line); color: var(--ink-2); }

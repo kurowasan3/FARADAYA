@@ -25,6 +25,25 @@ ok(draw('(1e-6, 2e-3)').some(q => q[0] === 'T' && /0\.000001, 0\.002/.test(q[1])
   const list = (name) => [...src.slice(src.indexOf(`const ${name} = [`), src.indexOf('\n];', src.indexOf(`const ${name} = [`))).matchAll(/exprs: \[(.*)\] \}/g)].map(m => [...m[1].matchAll(/'([^']*)'/g)].map(q => q[1]));
   for (const [name, f] of [['PRESETS', analyzeFlat], ['PRESETS_V', analyzeFlat], ['PRESETS3', analyzeSpace], ['PRESETS_C', (l) => analyzePlane(l, 'complex')]]) { const L = list(name); ok(L.length >= 5, `${name} の例 ${L.length}`); for (const l of L) f(l).forEach((r, i) => ok(!r.error, `例「${l[i]}」：${r.error}`)); }
   ok(analyzeFlat(['(cos t, sin t) t:0..2pi'])[0].a?.kind === 'pcurve' && analyzeFlat(['y=2exp(-x)'])[0].a?.kind === 'fx' && analyzeFlat(['p=(1,2)+t(1,1)'])[0].a?.kind === 'pcurve2', 'pi・exp の p と、ベクトルの p の区別'); }
+// ---- 内蔵の例の説明：書いてある数値と動きを、その例の式から確かめる
+{ const fs = await import('fs'), { compilePlane, parsePlane, analyzePlane } = await import('../js/plane.js'), src = fs.readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
+  const ex = (name) => { const m = src.match(new RegExp(`name: '${name}',(?: note: '([^']*)',)? exprs: \\[(.*)\\] \\}`)); ok(m, `例「${name}」がある`); return { note: m[1] || '', e: [...m[2].matchAll(/'([^']*)'/g)].map(q => q[1]) }; };
+  const parts = (s) => { const b = s.slice(1, s.lastIndexOf(')')), o = []; let d = 0, c = ''; for (const ch of b) { if (ch === ',' && !d) { o.push(c); c = ''; continue; } d += ch === '(' ? 1 : ch === ')' ? -1 : 0; c += ch; } return [...o, c]; };
+  const Y = (s, v) => ev(/^\(/.test(s) ? parts(s)[1] : s.replace(/^[a-z]=/, ''), v), Z = (s, v) => { const r = compilePlane(parsePlane(s.replace(/^z=/, '').replace(/ t:.*$/, '')), 'complex')(v); return typeof r === 'number' ? { re: r, im: 0 } : r; };
+  { const { e } = ex('RC の充電と放電'), v = { t: 1, T: 1, V: 3 }; near(Y(e[0], v) / 3, 0.632, '充電 63%', 1e-3); near(Y(e[1], v) / 3, 0.368, '放電 37%', 1e-3); }
+  { const { e } = ex('減衰振動'); for (let t = 0; t < 6; t += 0.01) { const v = { t, a: 0.5 }, y = Y(e[0], v); if (y > Y(e[1], v) + 1e-9 || y < Y(e[2], v) - 1e-9) { ok(0, `包絡線の外 t=${t}`); break; } } }
+  { const { e } = ex('三相交流'); for (const t of [0, 0.7, 2, 4]) near(e.reduce((a, x) => a + Y(x, { t }), 0), 0, '三相の和'); }
+  { const { e } = ex('共振曲線'), w = (Q) => { let k = 0; for (let t = 0.05; t < 6; t += 1e-3) if (Y(e[0], { t, Q }) > 4 / Math.SQRT2) k++; return k * 1e-3; }; near(Y(e[0], { t: 1, Q: 5 }), 4, '共振で 4'); near(w(5), 1 / 5, '半値幅は 1/Q', 0.02); ok(w(10) < w(5), 'Q が大きいほど鋭い'); }
+  { const { e } = ex('ダイオードと負荷線'), d = (x) => Y(e[0], { x }) - Y(e[1], { x, V: 3, R: 1 }); ok(d(0) < 0 && d(3) > 0, '動作点がある'); }
+  { const { e } = ex('方形波のフーリエ級数'), rms = (s) => { let q = 0; for (let i = 0; i < 1000; i++) { const t = (i + 0.5) * Math.PI / 1000; q += (Y(s, { t }) - 1) ** 2; } return q; }; ok(rms(e[0]) < rms(e[1]), '項が多いほど方形波に近い'); }
+  { const { e } = ex('振幅変調（AM）'); for (const [m, neg] of [[0.9, false], [1.1, true]]) { let lo = 9; for (let t = 0; t < 7; t += 0.01) lo = Math.min(lo, Y(e[1], { t, m })); ok((lo < 0) === neg, `m=${m} の包絡線の最小 ${lo}`); } }
+  { const { e } = ex('アンテナの指向性'), half = (s) => { let k = 0; for (let i = 0; i < 1800; i++) if (Y(s, { θ: (i + 0.5) * Math.PI / 1800 }) > 3 / Math.SQRT2) k++; return k / 10; }; near(half(e[0]), 90, '微小ダイポールの半値幅', 0.01); near(half(e[1]), 78, '半波長ダイポールの半値幅', 0.01); }
+  { const { e } = ex('RC 並列のインピーダンス'); for (const t of [0, 0.5, 3, 50]) { const z = Z(e[0], { t }); near(Math.hypot(z.re - 2, z.im), 2, '半円の上'); ok(z.im <= 0, '下半分'); } near(Z(e[0], { t: 0 }).re, 4, '低い周波数で 4'); }
+  { const { e } = ex('RLC 直列のインピーダンス'); ok(Z(e[0], { t: 1 }).im < 0 && Z(e[0], { t: 3 }).im > 0, '容量性 → 誘導性'); near(Z(e[0], { t: 2 }).im, 0, '共振'); }
+  { const { e } = ex('ナイキスト線図'), at = (k) => { const z = Z(e[0].replace('k', String(k)), { t: Math.sqrt(3) }); near(z.im, 0, '実軸を横切る'); return z.re; }; near(at(8), -1, 'k=8 で −1'); ok(at(6) > -1 && at(9) < -1, 'k=8 が境目'); }
+  { const p = ex('2次の系の極').e, a = analyzePlane(p, 'complex'); ok(a[0].a.kind === 'roots', '極を点で描く'); }
+  for (const [r, k] of [[1, 1], [0.5, -2], [3, 0.4]]) { ex('スミスチャート'); const z = Z('z=(r+k*i-1)/(r+k*i+1)', { r, k }); near(Math.hypot(z.re - r / (1 + r), z.im), 1 / (1 + r), '抵抗の円'); near(Math.hypot(z.re - 1, z.im - 1 / k), 1 / Math.abs(k), 'リアクタンスの円'); ok(Math.hypot(z.re, z.im) < 1, '円の内側'); }
+  const names = [...src.slice(src.indexOf('const PRESETS ='), src.indexOf('const GMODES')).matchAll(/name: '([^']*)'/g)].map(m => m[1]); ok(!names.some(x => /接線|定数分離|はさみうち|アポロニウス|回転体/.test(x)), '数学アプリの例が残っていない'); }
 // ---- 複素数平面・ベクトル（plane.js）と空間（graph3d.js）：読み方と、線・面の位置
 { const { analyzePlane, compilePlane, parsePlane, fmtNum } = await import('../js/plane.js'), { Graph3D, analyzeSpace } = await import('../js/graph3d.js'), H = Math.hypot;
   for (const s of ['sin 2t', 'cos πt', 'sin t cos t', 'sqrt 2t', 'log 3t', 'sin 2t + 1', 'cos t/2']) near(compilePlane(parsePlane(s), 'complex')({ t: 0.7 }).re, ev(s, { t: 0.7 }), `複素数平面でも平面と同じ読み方：${s}`);

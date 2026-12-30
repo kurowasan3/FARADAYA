@@ -37,7 +37,7 @@ import {
 import { techMastery, techCandidates, masterChecklist, makeCtx, transferTargets, transferWhy, MASTER, STATUS, TRANSFER, TRANSFER_KIND } from './mastery.js';
 import { currentView, archivedOf, logTag, statTag, currentStat, isCurrentLog } from './revisions.js';
 
-const VERSION = '0.1.17';
+const VERSION = '0.1.18';
 const KEY = 'faradaya.v1';
 let sync = null, syncApplying = false, syncStatus = null;   // アカウントと同期（initSync で用意）
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -630,7 +630,7 @@ function recallBreakdownHTML(m) {
     ['解法を知らされずに完答', m.solo.length, '「浮かばなかった」と答えた問題を除く'],
     ['想起を確認（浮かんで完答）', m.recalled.length, '本人の回答'],
     ['浮かばなかったが完答', m.noRecall.length, '別の方法で解けた可能性'],
-    ['浮かんだが完答できず', m.missed.length, '実行（計算・場合分け）で崩れた'],
+    ['浮かんだが完答できず', m.missed.length, '式の立て方や計算で崩れた'],
     ['想起は未回答', m.unanswered.length, '成功にも失敗にも数えない'],
   ].filter(([, n]) => n);
   if (!rows.length) return '';
@@ -2241,7 +2241,7 @@ function bindRecall(pid, sg) {
     const tn = techText(t.name);
     $('#recallmsg').innerHTML = full
       ? (v === 3 ? `記録しました。解法が浮かばずに解けた回は、解法の習熟では「知らされずに完答」に数えません。<a href="#tech=${esc(t.id)}">「${tn}」の着眼点</a>を読んでおくと、次は浮かびやすくなります。` : '記録しました。')
-      : (v === 3 ? `記録しました。まず<a href="#tech=${esc(t.id)}">「${tn}」の要点と着眼点</a>を確認してから、類題で使ってみてください。` : '記録しました。解法は浮かんでいたので、解説と自分の答案のどこで分かれたか（計算・場合分け・条件の確認）を見直してください。');
+      : (v === 3 ? `記録しました。まず<a href="#tech=${esc(t.id)}">「${tn}」の要点と着眼点</a>を確認してから、類題で使ってみてください。` : '記録しました。解法は浮かんでいたので、解説と自分の答案のどこで分かれたか（式の立て方・計算・単位）を見直してください。');
     math($('#recallmsg'));
   }));
 }
@@ -2317,24 +2317,29 @@ function shuffle(a) {
 }
 
 // ---------- グラフ ----------
-const DEFAULT_EXPRS = ['y=x^3-3ax', 'a=1', 'x^2+y^2<=4'];
+// グラフの例。note は、選んだときに出す説明（軸の意味と見どころ）。数値の主張は tests/graph.test.mjs で確かめる
 const PRESETS = [
-  { name: '3次関数と接線', exprs: ['y=x^3-3x', 'y=(3a^2-3)(x-a)+a^3-3a', 'a=1.5'] },
+  { name: 'RC の充電と放電', note: '横軸は時刻、T は時定数 RC、V は電源の電圧。t = T で、充電は V の約 63%、放電は約 37% になります。', exprs: ['(t, V(1-e^(-t/T))) t:0..6', '(t, V e^(-t/T)) t:0..6', 'V=3', 'T=1'] },
+  { name: '減衰振動', note: '横軸は時刻、a は減衰の速さ。振動の幅は、2本の指数関数の間に収まります。', exprs: ['(t, 3e^(-at)cos(5t)) t:0..6', '(t, 3e^(-at)) t:0..6', '(t, -3e^(-at)) t:0..6', 'a=0.5'] },
+  { name: '三相交流', note: '横軸は位相 ωt。120° ずつずれた3つの正弦波は、どの時刻でも足すと 0 です。', exprs: ['y=2sin(t)', 'y=2sin(t-2π/3)', 'y=2sin(t+2π/3)'] },
+  { name: '共振曲線', note: '横軸は f/f₀、縦軸は電流（共振のときを 4 とする）。Q を大きくすると、山が鋭くなります。', exprs: ['(t, 4/sqrt(1+Q^2(t-1/t)^2)) t:0.05..6', 'Q=5'] },
+  { name: 'ダイオードと負荷線', note: '横軸はダイオードの電圧、縦軸は電流（目盛りは見やすく変えてあります）。交点が動作点。V は電源の電圧、R は抵抗です。', exprs: ['y=0.01(e^(5x)-1)', 'y=(V-x)/R', 'V=3', 'R=1'] },
+  { name: '方形波のフーリエ級数', note: '1次・3次・5次の和。項を足すほど、±1 の方形波に近づきます。', exprs: ['y=(4/π)(sin(t)+sin(3t)/3+sin(5t)/5)', 'y=(4/π)sin(t)'] },
+  { name: '振幅変調（AM）', note: 'm は変調度。包絡線が信号の形になり、m が 1 を超えると包絡線が 0 を横切って、形がくずれます。', exprs: ['y=2(1+m cos(t))cos(15t)', 'y=2(1+m cos(t))', 'm=0.5'] },
+  { name: 'リサジュー図形', note: 'オシロスコープの X-Y 表示。周波数の比は、横 3：縦 2。a は位相のずれです。', exprs: ['(3sin(3t), 3sin(2t+a)) t:0..2pi', 'a=0'] },
+  { name: 'アンテナの指向性', note: '電界の強さを、方向ごとの長さで表した図（アンテナは横軸の向き）。微小ダイポールと半波長ダイポール。半波長の方が、少し鋭くなります。', exprs: ['r=3|sin(θ)|', 'r=3|cos(π/2*cos(θ))/sin(θ)|'] },
   { name: '円と領域', exprs: ['x^2+y^2=4', 'y>=x^2-2'] },
-  { name: '媒介変数', exprs: ['(cos(3t), sin(2t))'] },
-  { name: '極座標', exprs: ['r=1+cos(θ)'] },
-  { name: '定数分離', exprs: ['y=e^x/x', 'y=k', 'k=3'] },
-  { name: 'はさみうち', exprs: ['y=sin(x)/x', 'y=1/x', 'y=-1/x'] },
 ];
+const DEFAULT_EXPRS = PRESETS[0].exprs;
 
 const PRESETS3 = [
-  { name: '鞍点', exprs: ['z=x^2-y^2'] },
+  { name: '電気双極子の電位', note: '高さが電位。右に正、左に負の点電荷があります（電荷の位置で無限に大きくならないよう、丸めてあります）。', exprs: ['z=1/sqrt((x-1)^2+y^2+0.1)-1/sqrt((x+1)^2+y^2+0.1)'] },
   { name: '球と平面', exprs: ['x^2+y^2+z^2=4', 'x+y+z=k', 'k=1'] },
-  { name: '楕円面', exprs: ['x^2/4+y^2+z^2/2=1'] },
-  { name: 'らせん', exprs: ['(cos(t), sin(t), t/4) t:-10..10'] },
+  { name: '平面波の電界と磁界', note: 'x の向きに進む平面波の、ある時刻の電界（y の向き）と磁界（z の向き）。真空中では同じ位相です。大きさはそれぞれの単位で描いています。', exprs: ['(t, 2sin(2t), 0) t:-5..5', '(t, 0, 2sin(2t)) t:-5..5'] },
+  { name: '円偏波', note: 'ある時刻の電界ベクトルの先端を、進む向き（x）に沿って結んだ線。大きさは一定で、向きだけが回ります。', exprs: ['(t, 2cos(2t), 2sin(2t)) t:-5..5'] },
+  { name: '進行波', note: 'x が位置、y が時刻、高さが電圧。波の山は、時刻とともに x の正の向きへ動きます。', exprs: ['z=cos(2x-2y)'] },
+  { name: '定在波', note: 'x が位置、y が時刻、高さが電圧。振れない位置（節）が、半波長ごとに並びます。', exprs: ['z=2cos(2x)cos(2y)'] },
   { name: '円柱と平面', exprs: ['(cos(u), sin(u), v) u:0..2pi v:-3..3', 'z=y+a', 'a=0'] },
-  { name: '回転体', exprs: ['(v, sin(v)cos(u), sin(v)sin(u)) u:0..2pi v:0..pi'] },
-  { name: '曲面と接平面', exprs: ['z=x^2+y^2', 'z=2a(x-a)+a^2', 'a=1'] },
   // 空間ベクトル（p が動く点の位置ベクトル。plane.js の vector3 が読む）
   { name: 'ベクトル：直線と平面', exprs: ['A=(1,0,2)', 'a=(1,2,2)', 'p=A+ta', 'n=(2,-1,1)', 'n·(p-A)=0'] },
   { name: 'ベクトル：三角形', exprs: ['A=(2,0,0)', 'B=(0,2,0)', 'C=(0,0,2)', 'p=A+s(B-A)+t(C-A), s>=0, t>=0, s+t<=1', 'p=A+t(B-A), 0<=t<=1'] },
@@ -2344,13 +2349,14 @@ const PRESETS3 = [
 
 // 複素数平面・ベクトルの例（plane.js が解析する）
 const PRESETS_C = [
-  { name: '円・アポロニウス', exprs: ['|z-1|=2', '|z+1|=2|z-1|', 'α=1+i', '|z-α|=k', 'k=1'] },
-  { name: '垂直二等分線', exprs: ['α=2+i', 'β=-1+2i', '|z-α|=|z-β|'] },
-  { name: '偏角', exprs: ['arg(z)=π/4', 'arg((z-1)/(z+1))=π/2'] },
-  { name: '1の3乗根', exprs: ['z^3=1', '|z|=1'] },
-  { name: '領域', exprs: ['1<=|z|<=2, Re(z)>=0'] },
-  { name: '回転', exprs: ['α=2+i', 'β=α(cos(θ)+i sin(θ))', 'θ=1', '|z|=|α|'] },
-  { name: '曲線 z(t)', exprs: ['z=e^(it)+e^(3it)/3 t:0..2π'] },
+  { name: 'RC 並列のインピーダンス', note: '横軸が抵抗分、縦軸がリアクタンス。4 Ω の抵抗とコンデンサの並列で、周波数を上げると、4 から 0 へ下半分の半円をたどります。', exprs: ['z=4/(1+it) t:0..50'] },
+  { name: 'RLC 直列のインピーダンス', note: '周波数を上げると、抵抗分 1 Ω のまま下（容量性）から上（誘導性）へ動き、実軸を横切るところが共振です。', exprs: ['z=1+i(t-4/t) t:0.5..8'] },
+  { name: 'フェーザの和', note: '抵抗の電圧 α と、コイルの電圧 β の和。大きさは 3 + 2 ではなく √13 です。', exprs: ['α=3+0i', 'β=2i', 'α+β'] },
+  { name: '三相の単位ベクトル', note: 'z³ = 1 の3つの解 1, a, a²。120° ずつ離れていて、足すと 0 です。', exprs: ['z^3=1', '|z|=1'] },
+  { name: 'ナイキスト線図', note: '一巡伝達関数 k/(1+s)³ の軌跡と、点 −1。k が 8 のときに −1 を通り、8 を超えると閉ループは不安定です。', exprs: ['z=k/(1+it)^3 t:-50..50', 'k=6', 'α=-1+0i'] },
+  { name: '2次の系の極', note: 'z² + 2az + 4 = 0 の解。0 < a < 2 では |z| = 2 の円の左半分にあって振動しながら減衰し、2 を超えると実軸に分かれます。', exprs: ['z^2+2az+4=0', 'a=0.5', '|z|=2'] },
+  { name: 'スミスチャート', note: '反射係数の平面。正規化した抵抗が r の円と、正規化したリアクタンスが k の円。交点が、負荷 r + ik の反射係数です（円 |z| = 1 の内側だけを使います）。', exprs: ['|z|=1', '|z-r/(1+r)|=1/(1+r)', 'r=1', '|z-1-i/k|=1/|k|', 'k=1'] },
+  { name: '安定な極の範囲', note: '左半面は連続時間（s 平面）、円の内側は離散時間（z 平面）の、安定な極の範囲です。', exprs: ['|z|<1', 'Re(z)<0'] },
 ];
 const PRESETS_V = [
   { name: '直線と線分', exprs: ['A=(1,3)', 'B=(4,1)', 'p=A+t(B-A)', 'p=A+t(B-A), 0<=t<=1'] },
@@ -2405,7 +2411,7 @@ function graphWorkspace(root, { compact = false, figure = null } = {}) {
   const is3 = mode === '3d';
   const key = figure ? null : GKEYS[mode];
   const presets = { '2d': [...PRESETS, ...PRESETS_V.map(p => ({ ...p, name: `ベクトル：${p.name}` }))], complex: PRESETS_C, '3d': PRESETS3 }[mode];
-  const defaults = is3 ? PRESETS3[1].exprs : mode === 'complex' ? PRESETS_C[0].exprs.slice(0, 2) : DEFAULT_EXPRS;
+  const defaults = is3 ? PRESETS3[0].exprs : mode === 'complex' ? PRESETS_C[0].exprs : DEFAULT_EXPRS;
   const exprs = figure ? figure.e.map(src => ({ src })) : state[key] && state[key].length ? state[key] : defaults.map(src => ({ src }));
   const modeName = (GMODES.find(([m]) => m === mode) || [, ''])[1];
   root.innerHTML = `
@@ -2422,6 +2428,7 @@ function graphWorkspace(root, { compact = false, figure = null } = {}) {
       ${compact ? '<details class="gmore"><summary>例と書き方</summary>' : ''}
       <h2>例</h2>
       <div class="presets gpre">${presets.map((p, i) => `<button data-i="${i}">${esc(p.name)}</button>`).join('')}</div>
+      <p class="muted fig-note gnote" aria-live="polite" hidden></p>
       <h2>書き方</h2>
       <div class="panel syntax">${GSYNTAX[mode]}</div>
       ${compact ? '</details>' : ''}`;
@@ -2491,7 +2498,7 @@ function graphWorkspace(root, { compact = false, figure = null } = {}) {
   });
   $('.gpre', root).addEventListener('click', (ev) => {
     const b = ev.target.closest('button'); if (!b) return;
-    list = presets[+b.dataset.i].exprs.map(src => ({ src }));
+    const pre = presets[+b.dataset.i], nt = $('.gnote', root); list = pre.exprs.map(src => ({ src })); nt.hidden = !pre.note; nt.textContent = pre.note ? `${pre.name}：${pre.note}` : '';
     g.params = {};
     renderList(); apply(); g.resetView();
   });
