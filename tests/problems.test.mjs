@@ -4,6 +4,8 @@ import { parseSpec, checkField, parseBool, fieldHint, labelUnit } from '../js/an
 import { compile, freeVars } from '../js/parser.js';
 import { buildAnalog } from '../js/lab/net.js';
 import { docFrom } from '../js/lab/library.js';
+import { formatSolution, solutionSections } from '../js/solution.js';
+import { texToInput, boldParts } from './tex.mjs';
 import { Circuit, linspace, spectrum } from '../js/lab/engine.js';
 let n = 0, bad = 0, unchecked = [];
 const ok = (c, m) => { n++; if (!c) { bad++; console.log('FAIL', m); } };
@@ -38,6 +40,13 @@ for (const p of await loadProblems()) {
   if (c.routh) { const stable = (K) => { let x = [1, 0, 0]; const h = 2e-3; let m1 = 0, m2 = 0; for (let i = 0; i < 100000; i++) { const f = (y) => [y[1], y[2], -3 * y[2] - 2 * y[1] - K * y[0]], a = f(x), b = f(x.map((v, j) => v + h / 2 * a[j])); x = x.map((v, j) => v + h * b[j]); if (i > 20000 && i < 30000) m1 = Math.max(m1, Math.abs(x[0])); if (i > 90000) m2 = Math.max(m2, Math.abs(x[0])); } return m2 < m1; }; for (const [K, v] of [[5.5, true], [6.5, false]]) { k++; ok(stable(K) === v && fields[0].cond.test({ K }) === v, `${p.id}：K=${K}`); } k++; ok(near(fields[1].value.fn({}), Math.sqrt(2)), p.id); }
   if (!k) unchecked.push(p.id);
 }
+// 解説の「答」の枠：小問ごとに1つあり、枠の答えをそのまま入力すると正解になる
+{ let k = 0; for (const p of await loadProblems()) {
+  const b = buildBody(p), box = [...solutionSections(formatSolution(b.s)).matchAll(/<span class="aa">([\s\S]*?)<\/span><\/div>/g)].map(m => m[1]), parts = parseSpec(b.in).parts; ok(box.length === parts.length, `${p.id}：答の枠が ${box.length} 個、小問は ${parts.length} 個`);
+  parts.forEach((q, i) => { const f = q.fields[0]; if (!box[i] || f.kind === 'self') return; k++; let t = boldParts(box[i]).map(texToInput); t = f.kind === 'tuple' ? `(${t.join(', ')})` : f.kind === 'bool' && t[0].includes('=') ? t[0].split(',')[0].split('=')[1] : t[0].replace(/< *=/g, '<='); const r = checkField(f, { mode: 'plain', text: t }); ok(r.ok === true, `${p.id} (${i + 1})：解説の答え「${t}」が不正解になる ${r.error || ''}`); }); } ok(k > 300, `解説の答えの照合 ${k}`);
+  const aa = (h) => [...solutionSections(h).matchAll(/<span class="aa">([\s\S]*?)<\/span>/g)].map(m => m[1]).join('|');
+  ok(aa('$\\Delta V=26\\times2.30\\fallingdotseq\\boldsymbol{60}\\ \\mathrm{mV}$') === '$\\Delta V\\fallingdotseq\\boldsymbol{60}\\ \\mathrm{mV}$' && aa('$26\\ln2\\fallingdotseq\\boldsymbol{18}$') === '$\\fallingdotseq\\boldsymbol{18}$' && aa('$I_B\\geqq\\boldsymbol{0.1}$') === '$I_B\\geqq\\boldsymbol{0.1}$', '≒・≧ が枠から落ちない');
+  ok(aa('$Z=\\boldsymbol R$') === '$Z=\\boldsymbol R$' && !aa('$\\boldsymbol F=q\\boldsymbol E$') && !aa('速度 $\\boldsymbol v$ で動く'), '1文字の答えとベクトルの記号を分ける'); }
 // 誤答の選択肢が、正解と同じ値（別の書き方）になっていないこと
 for (const p of await loadProblems()) { const F = parseSpec(buildBody(p).in).parts.flatMap(x => x.fields); p.a.forEach((a, i) => { for (const d of a[2] || []) ok(checkField(F[i], { mode: 'plain', text: d }).ok === false, `${p.id} (${i + 1})：誤答 ${d} が正解になる`); }); }
 // 書き方だけが違う答えは正解にし、値が違う答えは正解にしない（全問の欄で）

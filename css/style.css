@@ -4,7 +4,7 @@
    ライトとダークは別の表で決める（ダークは単純な反転ではない）。
    ====================================================================== */
 :root {
-  --faradaya-version: '0.1.24';
+  --faradaya-version: '0.1.25';
   /* 中立 */
   --bg: #f2f6f6;              /* 地 */
   --surface: #ffffff;         /* カード */
@@ -846,7 +846,7 @@ form.search input { border-width: 2px; border-radius: 8px; }
 /* 答の枠：長い式は枠の中で横にスクロール（枠ごとはみ出さない） */
 .ansrow { display: flex; max-width: 100%; }
 .ansrow > .al { display: flex; align-items: center; justify-content: center; flex: none; }
-.ansrow > .aa { display: block; min-width: 0; overflow-x: auto; }
+.ansrow > .aa { display: block; min-width: 0; padding: 6px 10px; overflow-x: auto; overflow-y: hidden; }   /* 背の高い式で縦のスクロールバーを出さない */
 
 /* 答えの図（解説の中） */
 .afig { margin: 14px 0 4px; }
@@ -1105,7 +1105,7 @@ body.immersive #bird:not(.talk) { visibility: hidden; }
 .ans-callout { position: relative; margin-top: var(--sp-16); padding: var(--sp-12) var(--sp-16); }
 .ans-callout .ans-tag { display: inline-flex; align-items: center; justify-content: center; min-width: 2em; height: 22px; margin-bottom: var(--sp-8); padding: 0 var(--sp-8);
   border-radius: 999px; background: var(--primary); color: var(--primary-ink); font-size: var(--fs-13); font-weight: var(--fw-bold); letter-spacing: .08em; }
-.ans-callout > .aa { font-size: 16px; line-height: 1.8; overflow-x: auto; }
+.ans-callout > .aa { font-size: 16px; line-height: 1.8; padding-block: 4px; overflow-x: auto; overflow-y: hidden; }
 .ans-callout details.orig { margin-top: var(--sp-8); }
 .key-callout { margin-top: var(--sp-12); }
 .key-callout > .qhtml { font-size: var(--fs-15); line-height: 1.8; color: var(--text); }

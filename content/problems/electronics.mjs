@@ -134,7 +134,7 @@ export default [
   { id: 'OP-007', lv: 3, t: 13, v: 2, th: '方形波発振回路の周期', tg: ['無安定マルチバイブレータ', '過渡現象'], m: ['tau'], b: ['satcheck'],
     q: T`出力 $\pm V_s$ のシュミットトリガで，＋入力には出力の $k$ 倍（$0\lt k\lt1$）を戻す．−入力には，出力から抵抗 $R$ を通して充電されるコンデンサ $C$ の電圧を入れる．`, qs: [T`発振の周期を $R,C,k$ で表せ．`, T`周期がちょうど $2RC$ になる $k$ の値を $e$ で表せ．`],
     a: [['周期', '2RC log((1+k)/(1-k))', ['RC log((1+k)/(1-k))', '2RC log(1/(1-k))', '2RC k']], ['$k$', '(e-1)/(e+1)', ['1/e', '1-1/e', '(e-1)/e']]],
-    s: [T`$C$ の電圧は $-kV_s$ から $+V_s$ に向かって上がり，$+kV_s$ で切り替わる．$V_s-(1+k)V_se^{-t/RC}=kV_s$ より半周期は $RC\ln\dfrac{1+k}{1-k}$．周期は $\boldsymbol{2RC\ln\dfrac{1+k}{1-k}}$．$V_s$ によらない．`, T`$\dfrac{1+k}{1-k}=e$ より $k=\boldsymbol{\dfrac{e-1}{e+1}}\fallingdotseq0.462$．`],
+    s: [T`$C$ の電圧は $-kV_s$ から $+V_s$ に向かって上がり，$+kV_s$ で切り替わる．$V_s-(1+k)V_se^{-t/(RC)}=kV_s$ より半周期は $RC\ln\dfrac{1+k}{1-k}$．周期は $\boldsymbol{2RC\ln\dfrac{1+k}{1-k}}$．$V_s$ によらない．`, T`$\dfrac{1+k}{1-k}=e$ より $k=\boldsymbol{\dfrac{e-1}{e+1}}\fallingdotseq0.462$．`],
     k: T`「初期値 $-kV_s$，最終値 $V_s$，時定数 $RC$」の1次の過渡現象で，$kV_s$ に届くまでの時間を求める．`, chk: { f: ({ R, C, k }) => { const K = k / 5; return [2 * R * C * Math.log((1 + K) / (1 - K)), (Math.E - 1) / (Math.E + 1)]; }, vars: { k: (x) => x / 5 } }, lab: 'relax' },
   { id: 'OP-008', lv: 3, t: 12, v: 1, th: 'T 形帰還回路', tg: ['T 形回路', '高利得'], m: ['vshort'], b: ['nodal'],
     q: T`反転増幅回路の帰還抵抗を，−入力から $R_2$，出力から $R_4$ を節点 P につなぎ，P と GND の間に $R_3$ を入れた T 形の回路に替えた．入力側の抵抗は $R_1$ である．`, qs: [T`利得（符号も含む）を $R_1,R_2,R_3,R_4$ で表せ．`, T`$R_1=R_2=R_4=100\ \mathrm{k\Omega}$ で利得を $-102$ にする $R_3$`],

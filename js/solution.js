@@ -1,5 +1,5 @@
 // 解説の表示の組み立て（DOM を使わない純粋な関数。tools/solution_stats.mjs からも読む）
-export const FILE_VERSION = '0.1.24';
+export const FILE_VERSION = '0.1.25';
 
 // 解説を読みやすく：文の終わりで改行し、∫・Σ・lim を大きく表示する
 export function bigOps(html) {
@@ -75,7 +75,13 @@ function answerPiece(row) {
   if (k < 0) return { piece: null, calc: true };
   let calc = false, piece = row;
   const before = row.slice(0, k);
-  if (before.trim()) {
+  // 太字の直前が ≒・≧・≦ など「=」以外の関係のとき：答えの意味が変わらないよう，その記号も枠に入れる
+  const rel = before.match(/(\\(?:fallingdotseq|approx|simeq|geqq?|leqq?|ge|le|lt|gt))\s*$/);
+  if (rel) {
+    const eq = topLevelEq(before.slice(0, rel.index)), lhs = eq[0].trim();
+    const name = /^(\\Delta\s*)?[A-Za-z](_(\{[^{}]*\}|\w))?$/.test(lhs);   // 量の名前だけ（計算を枠に入れない）
+    if (eq.length > 1 || !name) { calc = true; piece = (name && /fallingdotseq|approx|simeq/.test(rel[1]) ? lhs : '') + row.slice(rel.index); }
+  } else if (before.trim()) {
     const eq = topLevelEq(before);                         // 末尾が「=」なら最後は空
     const lhs = eq.length >= 2 && !eq[eq.length - 1].trim() ? eq[0] : null;
     if (!(lhs !== null && eq.length === 2 && simpleLHS(lhs))) {   // 同じ式の中に計算がある
@@ -192,7 +198,9 @@ export function solutionSections(html) {
     const box = (x) => `<div class="ansrow"><span class="al">答</span><span class="aa">${x}</span></div>`;
     if (a !== h) return box(a);
     // 太字はふつう答えの印。ただし \boldsymbol u・\boldsymbol{v} のような1文字はベクトルの記号なので，それだけの文は答えにしない
-    if (!/\\boldsymbol/.test(h) || !ANSWER_BOLD.test(h.replace(/\\boldsymbol\s*(\{\s*[A-Za-z]\s*\}|[A-Za-z](?![A-Za-z]))/g, ''))) return h;
+    // （$Z=\boldsymbol R$ のように「=」のすぐ後で式が終わり，ほかに太字のないものは，1文字でも答え）
+    const oneLetter = [...h.matchAll(MATH_SEG)].some(m => /=\s*\\boldsymbol\s*(\{\s*[A-Za-z]\s*\}|[A-Za-z])\s*(\\text\{[．。，、]\})?\s*\$$/.test(m[0]) && m[0].split('\\boldsymbol').length === 2);
+    if (!/\\boldsymbol/.test(h) || !oneLetter && !ANSWER_BOLD.test(h.replace(/\\boldsymbol\s*(\{\s*[A-Za-z]\s*\}|[A-Za-z](?![A-Za-z]))/g, ''))) return h;
     const { pre, ans } = splitAnswerLine(h);
     return pre ? `${pre}${box(ans)}` : box(ans);
   };
