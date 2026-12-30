@@ -37,7 +37,7 @@ import {
 import { techMastery, techCandidates, masterChecklist, makeCtx, transferTargets, transferWhy, MASTER, STATUS, TRANSFER, TRANSFER_KIND } from './mastery.js';
 import { currentView, archivedOf, logTag, statTag, currentStat, isCurrentLog } from './revisions.js';
 
-const VERSION = '0.1.15';
+const VERSION = '0.1.16';
 const KEY = 'faradaya.v1';
 let sync = null, syncApplying = false, syncStatus = null;   // アカウントと同期（initSync で用意）
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -483,8 +483,8 @@ function techChipsHTML(pid) {
 }
 function techHitsHTML(q) {
   if (!TECH || !q) return '';
-  const k = q.replace(/\s+/g, '');
-  const hits = TECH.list.filter(t => t.name.replace(/\s+/g, '').includes(k) || k.includes(t.name.replace(/[（(].*$/, '').replace(/\s+/g, ''))).slice(0, 3);
+  const k = M_CAT.normText(q), short = (t) => M_CAT.normText(t.name.replace(/[（(].*$/, ''));
+  const hits = TECH.list.filter(t => k && (M_CAT.textMatches(t.name, q) || (short(t) && k.includes(short(t))))).slice(0, 3);
   return hits.length ? `<div class="tech-hits">${hits.map(t => `<a class="tech-row" href="#tech=${esc(t.id)}"><b>解法</b><span>${techText(t.name)}</span><span class="muted small">${t.ids.length}問 ›</span></a>`).join('')}</div>` : '';
 }
 // 解法の問題から出題：選んだ難易度の中で、主な解法の問題を先に、未着手（やさしい順・頻出度の高い順）→ 久しぶりの順
@@ -507,14 +507,14 @@ async function withTech(fn) {
 function renderTechs(q = '') {
   if (!TECH) return withTech(() => renderTechs(q));
   const k = q.trim();
-  const match = (t) => !k || (t.name + t.summary).includes(k);
+  const match = (t) => M_CAT.textMatches(t.name + t.summary, k);
   const kindName = Object.fromEntries(TECH.kinds.map(x => [x.id, x.name]));
   view.innerHTML = `
     <div class="fade-in">
       <a class="back" href="#today">‹ 今日</a>
       <h1>解法から選ぶ</h1>
       <p class="sub">電気電子工学の考え方の型 ${TECH.list.length}枚。カードには考え方の要点・使う場面・注意点と、その解法を使う問題があります。</p>
-      <form class="search" id="tform" role="search"><input id="tq" type="search" placeholder="解法を探す（例：漸化式、内積、はさみうち）" value="${esc(k)}" aria-label="解法を探す"><button class="btn">探す</button></form>
+      <form class="search" id="tform" role="search"><input id="tq" type="search" placeholder="解法を探す（例：時定数、仮想短絡、カルノー図）" value="${esc(k)}" aria-label="解法を探す"><button class="btn">探す</button></form>
       ${TECH.groups.map(g => {
         const ts = TECH.list.filter(t => t.group === g.id && match(t));
         if (!ts.length) return '';
@@ -1051,7 +1051,7 @@ async function renderSearch(q) {
   view.innerHTML = `<div class="fade-in search-page">
     <div class="s-head">
       <form class="search" id="sform" role="search">
-        <input type="search" id="sq" value="${esc(q)}" placeholder="例：漸化式 確率、回転体、III-DIF-374" enterkeyhint="search" autocomplete="off" aria-label="検索の言葉">
+        <input type="search" id="sq" value="${esc(q)}" placeholder="例：テブナン、カルノー図、OP-003" enterkeyhint="search" autocomplete="off" aria-label="検索の言葉">
         <button class="btn" type="submit">検索</button>
       </form>
       <div class="s-filters" id="sfil"></div>
@@ -1081,11 +1081,11 @@ async function drawSearch({ restoreY = 0 } = {}) {
   $('#sopen').addEventListener('click', () => openSearchSheet());
   $$('[data-chip]').forEach(b => b.addEventListener('click', () => { dropChip(st, b.dataset.chip); searchChanged(); }));
   $('#sclear')?.addEventListener('click', () => { Object.assign(st, searchInit(q)); searchChanged(); });
-  let res, hiddenByLevel = 0;
+  let res, hiddenByLevel = 0, viaAlias = false;
   if (q) {
     try { res = await M_CAT.searchProblems(q, { levels: allLevels(st) ? null : st.levels }); }
     catch (e) { box.innerHTML = `<p class="muted">検索の索引を読めませんでした（${esc(e.message)}）。</p>`; return; }
-    hiddenByLevel = res.hiddenByLevel || 0;
+    hiddenByLevel = res.hiddenByLevel || 0; viaAlias = res.viaAlias;
   } else {
     const ls = new Set(st.levels);
     res = listOrder(BANK().filter(e => ls.has(e.lv)));
@@ -1102,18 +1102,19 @@ async function drawSearch({ restoreY = 0 } = {}) {
   const freshN = res.filter(e => !cur().problems[e.id]).length;
   const head = `<p class="s-count">全 ${total}問${narrowed ? `から <b>${res.length.toLocaleString('ja-JP')}問</b>` : ''}${res.length && st.status !== 'fresh' ? `（未着手 ${freshN.toLocaleString('ja-JP')}問）` : ''}</p>`;
   const exactRow = exact ? `<button class="c-row s-exact" id="sexact" data-pid="${esc(exact.id)}"><span class="c-row__body"><span class="c-row__title">${esc(exact.id)} を開く</span><span class="c-row__desc">${exact.th || ''}</span></span><span class="c-row__chev" aria-hidden="true">›</span></button>` : '';
+  const aliasNote = viaAlias ? '<p class="s-note">入力した言葉は教材に無いため、同じ意味の言葉で探しました。</p>' : '';
   const hiddenNote = hiddenByLevel ? `<p class="s-note">選んでいない難易度に、ほかに ${hiddenByLevel}問あります（「絞り込み」の難易度で広げられます）。</p>` : '';
   if (!res.length) {
     box.innerHTML = head + (found && narrowed ? `<p class="muted">この条件に合う問題はありません。条件を外してみてください。</p>`
       : hiddenByLevel ? `<p class="muted">選んだ難易度では見つかりませんでした。ほかの難易度に ${hiddenByLevel}問あります。「絞り込み」の難易度で広げてください。</p>`
-      : '<p class="muted">見つかりませんでした。言葉を短くしてみてください。</p>');
+      : '<p class="muted">見つかりませんでした。言葉を短くしてみてください。</p>') + techHitsHTML(q); math(box);
     return;
   }
   const size = state.practice.size;   // 演習の問題数だけは演習の設定を使う
   const fresh = res.filter(e => !cur().problems[e.id]);
   const pickIds = [...fresh, ...res.filter(e => cur().problems[e.id])].slice(0, size).map(e => e.id);
   const shown = Math.min(st.shown, res.length);
-  box.innerHTML = `${head}${exactRow}${hiddenNote}${techHitsHTML(q)}
+  box.innerHTML = `${head}${exactRow}${aliasNote}${hiddenNote}${techHitsHTML(q)}
     <div class="results">${res.slice(0, shown).map(e => resRow(e)).join('')}</div>
     ${res.length > shown ? `<button class="btn ghost block" id="smore">さらに表示（残り ${(res.length - shown).toLocaleString('ja-JP')}問）</button>` : ''}
     <button class="linkbtn s-share" id="sshare">この検索のリンクをコピー</button>
@@ -1746,7 +1747,7 @@ function renderProblem(step) {
       </div>
       ${canGraph ? '<div class="btn-row"><button class="btn" id="showg">グラフで確かめる</button></div><div id="pg" style="margin-top:12px"></div><div class="sliders" id="psl"></div>' : ''}
       <div class="label">${gaveUp ? '次に同じ型を見たら、最初に何をする？' : 'この問題で最初に気づくべきことを1行で'}</div>
-      <textarea class="explain" id="explain" placeholder="例：交点の x 座標を出して1/6公式"></textarea>
+      <textarea class="explain" id="explain" placeholder="例：電源を殺して合成抵抗を出し、テブナン"></textarea>
       <p class="muted" style="margin:6px 2px 0">自分の言葉で書くと、次に初見の問題で方針が立ちやすくなります（任意）。</p>
       <button class="btn primary block" id="next" style="margin-top:14px">${session.i + 1 < session.steps.length ? '次へ' : '結果を見る'}</button>`;
     fb.appendChild(box);
@@ -2182,7 +2183,7 @@ function renderWritten(step, e) {
       <div class="label">手応え（任意）</div>
       <div class="feel" id="feel">${FEEL.map(f => `<button data-k="${f.k}"><b>${f.k}</b><span>${f.label}</span></button>`).join('')}</div>
       <div class="label">${sg === 'full' ? 'この問題で最初に気づくべきことを1行で（任意）' : 'どこで詰まった？（任意）'}</div>
-      <textarea class="explain" id="explain" placeholder="${sg === 'full' ? '例：交点の x 座標を出して1/6公式' : '例：(2) の場合分けで a=1 を落とした'}"></textarea>`;
+      <textarea class="explain" id="explain" placeholder="${sg === 'full' ? '例：電源を殺して合成抵抗を出し、テブナン' : '例：(2) で電流の向きを逆にとった'}"></textarea>`;
     // 「次へ」は下に固定（演習の列の最後に置いて sticky。読み進めても画面の下に残る）
     $('.written').insertAdjacentHTML('beforeend', `<div class="answer-bar next-bar" id="nbar"><button class="btn primary block" id="next">${session.i + 1 < session.steps.length ? '次へ' : '結果を見る'}</button></div>`);
     watchAnswerBar();
