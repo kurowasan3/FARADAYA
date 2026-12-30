@@ -37,7 +37,7 @@ import {
 import { techMastery, techCandidates, masterChecklist, makeCtx, transferTargets, transferWhy, MASTER, STATUS, TRANSFER, TRANSFER_KIND } from './mastery.js';
 import { currentView, archivedOf, logTag, statTag, currentStat, isCurrentLog } from './revisions.js';
 
-const VERSION = '0.1.26';
+const VERSION = '0.1.27';
 const KEY = 'faradaya.v1';
 let sync = null, syncApplying = false, syncStatus = null;   // アカウントと同期（initSync で用意）
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -863,7 +863,7 @@ function renderToday() {
       </div>` : ''}
       ${firstRun ? '' : `<div class="c-list home-list">
         ${due ? row('id="review"', `復習待ち ${due}問`, '解き直す時期が来た問題だけを解く') : `<div class="c-row is-empty"><span class="c-row__body"><span class="c-row__title">復習待ちはありません</span></span></div>`}
-        ${weak ? row('id="weakgo"', `苦手な分野：${esc(weak.f.name)}`, `得意度 ${Math.round(weak.score * 100)}・${weak.n}問の結果${weak.n < 10 ? '・暫定' : ''}。この分野だけ演習する`) : ''}
+        ${weak ? row('id="weakgo"', `苦手な分野：${esc(weak.f.name)}`, `得意度 ${Math.round(weak.score * 100)}・${weak.n}問の結果${weak.tent ? '・暫定' : ''}。この分野だけ演習する`) : ''}
       </div>`}
       <form class="search home-search" id="sform" role="search">
         <input type="search" id="sq" placeholder="問題を探す（番号・語。例：テブナン、OP-003）" enterkeyhint="search" autocomplete="off" aria-label="問題を探す">
@@ -2734,7 +2734,7 @@ function fieldStats(keys) {
 }
 
 // 得意度：各問題の最新の結果（完答 1・一部やヒント 0.5・解けず 0）を難易度で重みづけした平均。
-// 少ない回数で極端にならないよう 0.5 に2問分寄せる。5問未満は「データ不足」、10問未満は「暫定」。
+// 少ない回数で極端にならないよう 0.5 に2問分寄せる。5問未満は「データ不足」、8問未満は「暫定」（どの分野も8問以上あるので、解き進めれば外れる。8問に満たない分野は全問で外す）。
 function strength(keys) {
   const set = new Set(keys);
   const last = new Map();
@@ -2746,9 +2746,9 @@ function strength(keys) {
     sw += w; ss += w * sc;
   }
   const n = last.size;
-  return { n, score: n >= MIN_JUDGE ? (ss + 1) / (sw + 2) : null };
+  return { n, score: n >= MIN_JUDGE ? (ss + 1) / (sw + 2) : null, tent: n < Math.min(SURE_JUDGE, ENTRIES.filter(e => set.has(e.f)).length) };
 }
-const MIN_JUDGE = 5;
+const MIN_JUDGE = 5, SURE_JUDGE = 8;
 // いちばん苦手な分野（得意度 0.5 未満で、5問以上の結果があるもの）
 function weakestField() {
   let w = null;
@@ -2792,17 +2792,17 @@ function strengthHTML(withHead = true) {
   return `
     ${withHead ? '<h2>得意・苦手</h2>' : '<h3>得意・苦手</h3>'}
     <div class="panel strength">
-      ${judged.length ? '' : `<p class="muted" style="margin:0 0 8px">1つの分野で${MIN_JUDGE}問以上解くと、その分野の得意・苦手が出ます（10問までは暫定）。</p>`}
+      ${judged.length ? '' : `<p class="muted" style="margin:0 0 8px">1つの分野で${MIN_JUDGE}問以上解くと、その分野の得意・苦手が出ます（${SURE_JUDGE}問未満は暫定）。</p>`}
       ${radar}
       <div class="sw-cols">
-        <div><b class="sw-good">得意</b>${good.length ? good.map(x => `<span>${name(x)} <em>${Math.round(x.score * 100)}</em>${x.n < 10 ? '<small>暫定</small>' : ''}</span>`).join('') : '<span class="muted">まだありません</span>'}</div>
-        <div><b class="sw-weak">苦手</b>${weak.length ? weak.map(x => `<span>${name(x)} <em>${Math.round(x.score * 100)}</em>${x.n < 10 ? '<small>暫定</small>' : ''}</span>`).join('') : '<span class="muted">まだありません</span>'}</div>
+        <div><b class="sw-good">得意</b>${good.length ? good.map(x => `<span>${name(x)} <em>${Math.round(x.score * 100)}</em>${x.tent ? '<small>暫定</small>' : ''}</span>`).join('') : '<span class="muted">まだありません</span>'}</div>
+        <div><b class="sw-weak">苦手</b>${weak.length ? weak.map(x => `<span>${name(x)} <em>${Math.round(x.score * 100)}</em>${x.tent ? '<small>暫定</small>' : ''}</span>`).join('') : '<span class="muted">まだありません</span>'}</div>
       </div>
       <div class="tiles">${subs.map(s => `<div class="tile-row"><span class="tile-sub">${esc(SUBJ_SHORT[s.name] || s.name)}</span><div class="tile-grid">${s.fields.map(f => {
         const x = fs.find(y => y.f.key === f.key);
-        return `<button class="tile" data-f="${esc(f.key)}" style="${strengthStyle(x.score)}"><span>${esc(f.name)}</span><b>${x.score == null ? (x.n ? `${x.n}問` : '—') : Math.round(x.score * 100) + (x.n < 10 ? '?' : '')}</b></button>`;
+        return `<button class="tile" data-f="${esc(f.key)}" style="${strengthStyle(x.score)}"><span>${esc(f.name)}</span><b>${x.score == null ? (x.n ? `${x.n}問` : '—') : Math.round(x.score * 100) + (x.tent ? '?' : '')}</b></button>`;
       }).join('')}</div></div>`).join('')}</div>
-      <p class="muted legend"><i class="lg-weak"></i>苦手<i class="lg-mid"></i>ふつう<i class="lg-good"></i>得意　数字は得意度（0〜100）。最後に解いた結果を難しい問題ほど重く数えます。「?」は10問未満の暫定値。タップでその分野を演習。</p>
+      <p class="muted legend"><i class="lg-weak"></i>苦手<i class="lg-mid"></i>ふつう<i class="lg-good"></i>得意　数字は得意度（0〜100）。最後に解いた結果を難しい問題ほど重く数えます。「?」は${SURE_JUDGE}問未満の暫定値。タップでその分野を演習。</p>
       ${trendHTML()}
     </div>`;
 }
@@ -2896,7 +2896,7 @@ function judgeFoldHTML() {
   const over = high.filter(l => !l.ok).length, under = low.filter(l => l.ok).length;
   const solo = state.log.filter(l => l.g >= 3).length;
   return `<details class="fold judge-fold"><summary><span>得意・苦手と、自信と結果のズレ</span><span class="fold-sub">${judged ? '開く' : `判定はあと${Math.max(1, MIN_JUDGE - (top ? top.n : 0))}問から`}</span></summary>
-    ${judged ? strengthHTML(false) : `<p class="rec-note">1つの分野で${MIN_JUDGE}問以上解くと、その分野の得意・苦手を判定します（10問までは暫定）。いちばん多く解いた分野（${top && top.n ? `${esc(top.f.name)}・${top.n}問` : 'まだありません'}）は、あと${Math.max(1, MIN_JUDGE - (top ? top.n : 0))}問です。</p>`}
+    ${judged ? strengthHTML(false) : `<p class="rec-note">1つの分野で${MIN_JUDGE}問以上解くと、その分野の得意・苦手を判定します（${SURE_JUDGE}問未満は暫定）。いちばん多く解いた分野（${top && top.n ? `${esc(top.f.name)}・${top.n}問` : 'まだありません'}）は、あと${Math.max(1, MIN_JUDGE - (top ? top.n : 0))}問です。</p>`}
     <h3>自信と結果のズレ</h3>
     <div class="calib">
       <div class="stat"><b>${pctOf(over, high.length)}</b><span>「確実」で完答できず（過信）</span></div>
@@ -3243,7 +3243,8 @@ stopPageBounce();
 setSound(state.settings.sound !== false);
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => applyTheme(state.settings.theme || 'auto'));
 mountBird();
-const drillCtx = { state, save, math, tex, esc, toast, play, ICON, birdSay, techName: (id) => { const t = TECH && TECH.byId.get(id); return t ? t.name : null; }, setImmersive: (on) => document.body.classList.toggle('immersive', on), go: (h) => { location.hash = h; } };
+// state は、記録の読み込み・消去・ログアウトで別のオブジェクトに替わる。いつも今の記録を渡す（起動時の state を渡すと、替わったあとの結果が保存されない）
+const drillCtx = { get state() { return state; }, save, math, tex, esc, toast, play, ICON, birdSay, techName: (id) => { const t = TECH && TECH.byId.get(id); return t ? t.name : null; }, setImmersive: (on) => document.body.classList.toggle('immersive', on), go: (h) => { location.hash = h; } };
 route();
 bootWarn();
 loadCatalog().then((meta) => {
