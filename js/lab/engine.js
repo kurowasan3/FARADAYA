@@ -3,6 +3,7 @@
 //   解く式：  F(x, t) + B x' = 0    F は抵抗・電源・非線形素子、B はコンデンサ・コイルなど時間微分にかかる係数
 //   直流動作点：B を無視してニュートン法（収束しないときは gmin・電源を段階的に変える）
 //   過渡解析  ：台形則。スイッチ・波形の角・ダイオードの切り替わりの直後だけ後退オイラー法（数値振動を防ぐ）
+//               正帰還で一瞬に切り替わる所は、仮の微小容量で跳び先を求める（jump）
 //               1歩ごとに打ち切り誤差を見積もり、大きければ刻みを細かくする（step。限度は h/64）
 //   交流解析  ：動作点で線形化した G に対して (G + jωB) x = b を解く
 export const VT = 0.025852;   // 熱電圧 kT/q（300 K）
@@ -245,7 +246,8 @@ export class Circuit {
   mulB(x, out) { const N = this.N; for (let i = 0; i < N; i++) { let s = 0; for (let j = 0; j < N; j++) { const b = this.Bm[i * N + j]; if (b) s += b * x[j]; } out[i] = s; } return out; }
 
   // ニュートン法。h=0 なら直流。成功したら x を返す
-  newton(x0, h, kB, hist, gmin, maxIt = 120) {
+  //   pt：{ g, y } 節点を電圧 y へ引きとめるコンダクタンス（jump の仮の容量）
+  newton(x0, h, kB, hist, gmin, maxIt = 120, pt = null) {
     const N = this.N, x = Float64Array.from(x0);
     this.h = h; this.kB = kB;
     for (let it = 0; it < maxIt; it++) {
@@ -255,6 +257,7 @@ export class Circuit {
       for (const el of this.els) el.K.stamp(this, el, x);
       if (this.needB) this.buildB();
       for (let i = 0; i < this.nn; i++) this.M[i * N + i] += gmin;
+      if (pt) for (let i = 0; i < this.nn; i++) { this.M[i * N + i] += pt.g; this.r[i] += pt.g * pt.y[i]; }
       if (h) {
         for (let k = 0; k < N * N; k++) if (this.Bm[k]) this.M[k] += kB * this.Bm[k];
         for (let i = 0; i < N; i++) this.r[i] += hist.v[i] * (hist.row(i) ? 1 : 0);
@@ -315,6 +318,7 @@ export class Circuit {
     this.x.fill(0); this.mode = 'tran'; this.tn = 0; this.buildB();
     // ごく短い後退オイラー1回で、初期値に合う節点電圧を求める
     let h0 = 1e-12, x = null; for (; h0 < 2e-8 && !x; h0 *= 100) x = this.advance(h0, true, 0);
+    if (!x) { this.resetNL(); h0 = 1e-10; x = this.advance(h0, true, 0, true); h0 *= 100; }   // 正帰還のある回路：0 V から追いかける
     if (!x) throw new SimError('初期状態を求められません。電圧源どうしの直結や、電圧源とコンデンサだけの閉路がないか確かめてください。');
     h0 /= 100; this.x = x; this.mulB(x, this.Q);
     // つじつまの合った電荷からもう1回進めて、t = 0 の直後に流れている電流（コンデンサの電流も）を求める
@@ -323,7 +327,7 @@ export class Circuit {
     return this;
   }
   // 時刻 tn の解を求める（状態は変えない）
-  advance(h, be, tn) {
+  advance(h, be, tn, jump = false) {
     const N = this.N, kB = be ? 1 / h : 2 / h;
     this.tn = tn;
     const full = new Float64Array(N);
@@ -331,7 +335,23 @@ export class Circuit {
     const oaSat = new Map(); for (const el of this.els) if (el.K === KINDS.OA) oaSat.set(el.b[0], el);
     this.buildB();
     const hist = { v: full, full, row: (i) => { const o = oaSat.get(i); return !o || o.st.reg === 0; } };
-    return this.newton(this.x, h, kB, hist, GMIN);
+    return jump ? this.jump(h, kB, hist) : this.newton(this.x, h, kB, hist, GMIN);
+  }
+  // 正帰還で一瞬に切り替わる所（非安定マルチバイブレータなど）：刻みをいくら細かくしても、すぐ近くには解がない。
+  //   実物の節点にある浮遊容量の代わりに、仮の微小容量を各節点と GND の間に付け、今の電圧から次の安定な状態まで追いかける。
+  //   刻み h のコンデンサ・コイルの状態は固定したまま。仮の容量は最後に外して解き直すので、答えには残らない
+  jump(h, kB, hist) {
+    const keep = () => this.els.map(e => (e.st ? { ...e.st } : null)), back = (S) => this.els.forEach((e, i) => { if (S[i]) e.st = { ...S[i] }; });
+    let y = Float64Array.from(this.x), g = 1e-2, S = keep();
+    for (let k = 0; k < 600; k++) {
+      const x = this.newton(y, h, kB, hist, GMIN, 60, { g, y });
+      if (!x) { back(S); g *= 8; if (g > 1e6) return null; continue; }
+      let m = 0; for (let i = 0; i < this.nn; i++) m = Math.max(m, Math.abs(x[i] - y[i]));
+      y = x; S = keep();
+      if (m < 1e-3 && g < 1e-6) { const z = this.newton(y, h, kB, hist, GMIN); if (z) return z; back(S); }
+      g = Math.max(1e-13, m > 0.3 ? g * 1.5 : g / 3);
+    }
+    return null;
   }
   commit(x, h, be, tn) {
     const N = this.N;
@@ -372,22 +392,23 @@ export class Circuit {
       const tn = t1 - this.t - d <= eps ? t1 : this.t + d, be = cross || this.be > 0;
       const save = this.els.map(e => (e.st ? { ...e.st } : null)), undo = () => this.els.forEach((e, i) => { if (save[i]) e.st = save[i]; });
       const before = this.els.map(e => (e.K.on ? e.K.on(e) : 0));
-      const x = this.advance(d, be, tn);
+      let x = this.advance(d, be, tn), jumped = false;
+      if (!x && fails >= 8) { undo(); x = this.advance(d, true, tn, true); jumped = !!x; }
       if (!x) {
         undo(); if (++fails > 12) throw new SimError(`t = ${this.t.toExponential(3)} s で計算が収束しません。部品の値や接続を見直してください。`);
         hi = d / 4; continue;
       }
       // 前の歩の dQ/dt があるときだけ誤差を見積もれる（後退オイラーは1つ、台形則は2つ）
       let r = 0;
-      if (!cross && this.zn >= (be ? 1 : 2)) {
+      if (!cross && !jumped && this.zn >= (be ? 1 : 2)) {
         r = this.errRatio(x, d, be);
         if (r > 1) { if (d > hmin * 1.01) { undo(); hi = Math.max(hmin, d * Math.max(0.15, 0.85 * r ** (be ? -1 / 2 : -1 / 3))); continue; } this.stats.rough++; this.stats.tr += d; }
       }
       const z0 = Float64Array.from(this.z);
-      this.commit(x, d, be, tn); this.zp = z0; this.hp = d; fails = 0;
+      this.commit(x, d, be || jumped, tn); this.zp = z0; this.hp = d; fails = 0;
       this.stats.steps++; this.stats.tt += d; if (!cross) this.stats.hmin = Math.min(this.stats.hmin, d);
       const flip = this.els.some((e, i) => e.K.on && e.K.on(e) !== before[i]);
-      if (cross || flip) { this.be = 2; this.zn = 0; hi = Math.min(Math.max(hi, hmin), hmin); }
+      if (cross || flip || jumped) { this.be = 2; this.zn = 0; hi = Math.min(Math.max(hi, hmin), hmin); }
       else { this.be = Math.max(0, this.be - 1); this.zn++; if (d >= hi * 0.999 || r > 0.5) hi = Math.min(h, Math.max(hmin, d * (r > 1e-3 ? Math.min(2, Math.max(0.5, 0.85 * r ** (be ? -1 / 2 : -1 / 3))) : 2))); }
     }
     this.hi = hi; this.checkLeak(this.x); this.updateCur();
