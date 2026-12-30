@@ -37,7 +37,7 @@ import {
 import { techMastery, techCandidates, masterChecklist, makeCtx, transferTargets, transferWhy, MASTER, STATUS, TRANSFER, TRANSFER_KIND } from './mastery.js';
 import { currentView, archivedOf, logTag, statTag, currentStat, isCurrentLog } from './revisions.js';
 
-const VERSION = '0.1.25';
+const VERSION = '0.1.26';
 const KEY = 'faradaya.v1';
 let sync = null, syncApplying = false, syncStatus = null;   // アカウントと同期（initSync で用意）
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -365,8 +365,30 @@ function saveSession() {
   const i = session.i + (answered ? 1 : 0);
   try {
     if (i >= session.steps.length) localStorage.removeItem(SKEY);
-    else localStorage.setItem(SKEY, JSON.stringify({ steps: session.steps, i, results: session.results, cfg: session.cfg, t: Date.now() }));
+    else localStorage.setItem(SKEY, JSON.stringify({ steps: session.steps, i, results: session.results, cfg: session.cfg, dr: (!answered && session.snap && session.snap()) || undefined, t: Date.now() }));
   } catch { /* 保存できない環境では再開できないだけ */ }
+}
+// 解いている途中で画面を閉じる・隠す（スマホではそのまま終了することがある）：入力・ヒント・判定の回数も残す
+window.addEventListener('pagehide', () => { if (session && !session.shown) saveSession(); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && session && !session.shown) saveSession(); });
+// 解いている途中・答え合わせのあとに、解法カードなどへ移る：画面をそのまま取っておき、戻ったら続きから見せる
+//   （作り直すと、入力・解説が消え、答え終えた問題をもう一度解かせて二重に記録してしまう）
+function keepStep() {
+  const node = session && !session.shown && view.querySelector(':scope > .written');
+  if (node) session.kept = { i: session.i, node, y: window.scrollY, t: Date.now() };
+}
+function returnStep() {
+  const k = session.kept;
+  if (!k || k.i !== session.i) return false;
+  session.kept = null;
+  document.body.classList.add('immersive');
+  view.replaceChildren(k.node);
+  $$('.afig-host[data-on]', k.node).forEach((h) => { delete h.dataset.on; h.innerHTML = ''; const sl = h.parentElement.querySelector('.afig-sl'); if (sl) sl.innerHTML = ''; });   // 図は画面を移るときに片づけたので描き直す
+  mountAnswerFigures(k.node);
+  session.clock?.(Date.now() - k.t);
+  watchAnswerBar();
+  window.scrollTo(0, k.y);
+  return true;
 }
 function clearSavedSession() { try { localStorage.removeItem(SKEY); } catch { /* なし */ } }
 function savedSession() {
@@ -385,6 +407,7 @@ let timer = null;
 function stopTimer() { if (timer) { clearInterval(timer); timer = null; } }
 function route() {
   stopTimer();
+  keepStep();
   flushGraphSave();
   keepSearchScroll();   // 検索の画面を離れる：スクロール位置を faradaya.search.v1 に
   if (!ready) { view.innerHTML = '<p class="muted" style="padding:40px 4px">問題データを読み込んでいます…</p>'; return; }
@@ -432,7 +455,7 @@ function route() {
   }
   // 結果画面を見たあとに「今日」へ戻ったら、ホームを出す
   if (session && session.shown && !session.steps[session.i]) session = null;
-  if (session) return renderStep();
+  if (session) return returnStep() || renderStep();
   return renderToday();
 }
 window.addEventListener('hashchange', route);
@@ -1223,8 +1246,7 @@ async function resumeSession(d) {
   try { await ensureBodies(steps.map(s => s.pid).filter(Boolean)); dataWarn(); }
   catch (e) { return loadFailed(e, () => resumeSession(d)); }
   // 進み具合の表示を保つため、解き終えた分も steps に残して i から始める
-  session = { steps: [...d.steps.slice(0, d.i), ...steps], i: d.i, results: Array.isArray(d.results) ? d.results : [], cfg: d.cfg || null };
-  saveSession();
+  session = { steps: [...d.steps.slice(0, d.i), ...steps], i: d.i, results: Array.isArray(d.results) ? d.results : [], cfg: d.cfg || null, draft: d.dr || null };
   studyStart = Date.now(); breakNotified = 0; lastActivity = Date.now();
   if (location.hash !== '#today') location.hash = '#today'; else route();
 }
@@ -1275,7 +1297,7 @@ function bindPlayerMenu() {
   btn.addEventListener('click', (ev) => { ev.stopPropagation(); set(panel.hidden); if (!panel.hidden) panel.querySelector('button')?.focus(); });
   // 図・グラフを開いたらメニューは閉じる（ブックマークは押したことが見えるよう開いたまま）
   panel.addEventListener('click', (ev) => { if (ev.target.closest('[data-graph-sheet], [data-fig-sheet]:not(.locked)')) set(false); });
-  const onDoc = (ev) => { if (!document.body.contains(btn)) { document.removeEventListener('click', onDoc); document.removeEventListener('keydown', onKey); return; } if (!panel.hidden && !panel.contains(ev.target)) set(false); };
+  const onDoc = (ev) => { if (!document.body.contains(btn)) { if (session?.kept?.node.contains(btn)) return; document.removeEventListener('click', onDoc); document.removeEventListener('keydown', onKey); return; } if (!panel.hidden && !panel.contains(ev.target)) set(false); };
   const onKey = (ev) => { if (ev.key === 'Escape' && !panel.hidden) { set(false); btn.focus(); } };
   document.addEventListener('click', onDoc);
   document.addEventListener('keydown', onKey);
@@ -1803,7 +1825,7 @@ function renderWritten(step, e) {
   const mode = answerMode();
   if (mode === 'self') spec = null;                       // 自己採点：入力用の答えがあっても使わない
   const useChoice = mode === 'choice' && !!spec && Array.isArray(b.ch) && b.ch.some(Boolean);
-  const t0 = Date.now();
+  let t0 = Date.now();
   currentFigure = b.fg ? { fg: b.fg, revealed: () => !!a.revealed } : null;
   const a = { conf: null, hint: false, revealed: false, sg: null, feel: null, log: null, min: null, attempts: 0, results: null, firstAllOk: null, disputes: [] };
   // 入力欄の状態：fields[k] = { f, part, mode: 'plain'|'cases', text, rows }
@@ -1814,6 +1836,26 @@ function renderWritten(step, e) {
     const opts = b.ch[k];
     if (opts && x.f.kind !== 'self') { x.mode = 'choice'; x.opts = opts; x.order = shuffle(opts.map((_, i) => i)); x.pick = null; }
   });
+  // 中断した所から：入力・自信度・ヒント・判定の回数を戻す（形の合わない部分は捨てる）
+  const dr = session.draft && session.draft.pid === e.id ? session.draft : null;
+  session.draft = null;
+  if (dr) {
+    if (CONF.some(c => c.id === dr.conf)) a.conf = dr.conf;
+    a.hint = !!(dr.hint && b.k);
+    if (spec && Number.isInteger(dr.n) && dr.n > 0) { a.attempts = dr.n; a.firstAllOk = false; }
+    if (dr.ms > 0) t0 -= Math.min(dr.ms, 6 * 3600000);
+    if (Array.isArray(dr.f) && dr.f.length === fields.length) fields.forEach((x, k) => {
+      const o = dr.f[k];
+      if (!o || (o.m === 'choice') !== (x.mode === 'choice')) return;
+      if (x.mode === 'choice') { if (Number.isInteger(o.p) && x.order.includes(o.p)) x.pick = o.p; return; }
+      if (typeof o.x === 'string') x.text = o.x;
+      if (o.m === 'cases' && x.f.kind === 'cases' && Array.isArray(o.r) && o.r.length) { x.mode = 'cases'; x.rows = o.r.map(c => ({ cond: String(c?.cond ?? ''), val: String(c?.val ?? '') })); }
+    });
+  }
+  session.snap = () => {
+    if (a.revealed || !(a.hint || a.attempts || fields.some(x => x.text || x.pick != null || x.mode === 'cases'))) return null;
+    return { pid: e.id, conf: a.conf, hint: a.hint ? 1 : 0, n: a.attempts, ms: Date.now() - t0, f: fields.map(x => x.mode === 'choice' ? { m: 'choice', p: x.pick } : { m: x.mode, x: x.text, r: x.mode === 'cases' ? x.rows : undefined }) };
+  };
   const typedFields = fields.filter(x => x.f.kind !== 'self' && x.mode !== 'choice');
   const inputNote = mode === 'choice' && spec && !useChoice ? '<p class="muted pen">この問題には選択肢がないので、答えを入力します。</p>' : '';
   const autoFields = fields.filter(x => x.f.kind !== 'self');
@@ -1847,6 +1889,7 @@ function renderWritten(step, e) {
     birdCheckBreak();
   };
   timer = setInterval(tick, 1000);
+  session.clock = (away) => { if (a.revealed) return; t0 += away; stopTimer(); timer = setInterval(tick, 1000); };   // ほかの画面を見ていた時間は数えない
 
   // ---------- 入力欄
   function drawInputs() {
@@ -1999,15 +2042,14 @@ function renderWritten(step, e) {
       $('#judge').addEventListener('click', judge);
       $('#giveup')?.addEventListener('click', () => reveal());
     }
-    $('#hint')?.addEventListener('click', () => {
-      a.hint = true;
-      const h = document.createElement('div');
-      h.className = 'hint fade-in';
-      h.innerHTML = `<b>考え方</b>${b.k}`;
-      $('#hints').appendChild(h);
-      math(h);
-      actions();
-    });
+    $('#hint')?.addEventListener('click', () => { a.hint = true; showHint(); actions(); });
+  }
+  function showHint() {
+    const h = document.createElement('div');
+    h.className = 'hint fade-in';
+    h.innerHTML = `<b>考え方</b>${b.k}`;
+    $('#hints').appendChild(h);
+    math(h);
   }
 
   function checkOne(x) {
@@ -2045,6 +2087,8 @@ function renderWritten(step, e) {
     stopTimer();
     $$('#conf button').forEach(x => x.disabled = true);
     if (spec) {
+      // まちがえたあとに書き直した欄があれば、もう1回判定したことにする（1回目で正解した記録にしない）
+      if (a.firstAllOk === false && fields.some((x, k) => x.f.kind !== 'self' && !(a.results && a.results[k]))) a.attempts++;
       // 判定していない欄は、いま判定する（答えを見る前の最終状態）
       a.results = fields.map((x, k) => (a.results && a.results[k]) || checkOne(x));
       drawInputs();
@@ -2204,7 +2248,10 @@ function renderWritten(step, e) {
   }
 
   drawInputs();
+  if (a.hint) showHint();
+  $$('#conf button').forEach(x => x.classList.toggle('on', x.dataset.c === a.conf));
   actions();
+  saveSession();
 }
 
 // 自信度と結果のずれへの一言：正解だが自信なし → 早めに復習／確実なのに解けず → 思い込みの確認
