@@ -4,7 +4,7 @@
    ライトとダークは別の表で決める（ダークは単純な反転ではない）。
    ====================================================================== */
 :root {
-  --faradaya-version: '0.1.19';
+  --faradaya-version: '0.1.20';
   /* 中立 */
   --bg: #f2f6f6;              /* 地 */
   --surface: #ffffff;         /* カード */
@@ -1432,6 +1432,14 @@ body[data-tab="lab"]:not(.immersive) .view { max-width: 1360px; }
 .seg2 { display: inline-flex; align-items: stretch; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; background: var(--card); } .seg2 button { min-height: 38px; min-width: 38px; padding: 0 12px; border: 0; background: transparent; color: var(--ink-2); font-size: 13px; font-weight: 600; } .seg2 button + button { border-left: 1px solid var(--line); } .seg2 button.on { background: var(--accent-soft); color: var(--accent); } .tdiv { align-self: center; padding: 0 8px; font: 600 12.5px ui-monospace, Menlo, monospace; white-space: nowrap; }
 .sc-trg { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; } .sc-trg[hidden] { display: none; } .sc-trg label { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink-2); } .sc-trg input { width: 5.6em; } .sc-trg select { min-height: 38px; padding: 4px 8px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); color: var(--ink); } .mini2[data-ac][aria-pressed=true] { background: var(--accent); color: var(--surface); }
 .sc-ch, .op-wrap { overflow-x: auto; } .op-wrap { max-height: 60dvh; overflow-y: auto; } .mt { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; } .mt th, .mt td { padding: 5px 8px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; } .mt th:first-child { text-align: left; font-weight: 600; } .mt thead th { color: var(--ink-3); font-size: 12px; font-weight: 600; position: sticky; top: 0; background: var(--bg); } .mt th i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; box-shadow: 0 0 0 1px rgb(0 0 0 / .25); } .mt .neg { color: var(--vneg); } .mt tfoot th, .mt tfoot td { font-weight: 700; border-bottom: 0; }
+/* 測定値の表：狭いときは、1チャンネルを1つのまとまりにして3列で出す（横に送らなくても全部見える） */
+.sc-ch { container-type: inline-size; }
+@container (max-width: 620px) {
+  .sct, .sct tbody { display: block; } .sct thead { display: none; }
+  .sct tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px 10px; padding: 8px 0 10px; border-bottom: 1px solid var(--line); }
+  .sct th, .sct td { border: 0; padding: 0; } .sct th { grid-column: 1 / 3; align-self: center; white-space: normal; } .sct .rm { grid-column: 3; grid-row: 1; }
+  .sct td[data-l] { text-align: left; font-size: 15px; } .sct td[data-l]::before { content: attr(data-l); display: block; color: var(--ink-3); font-size: 11.5px; }
+}
 .mt.tt { width: auto; min-width: 50%; } .mt.tt th, .mt.tt td { text-align: center !important; padding: 4px 14px; } .mt.tt .o.f { border-left: 2px solid var(--line-strong); } .mt.tt .one { color: var(--l1); font-weight: 700; } .mt.tt tr.now { background: var(--accent-soft); }
 .lab-pane h3 { margin: 6px 0 0; font-size: 15px; } .sop { overflow-x: auto; } .an-note { font-size: 13.5px; min-height: 1.6em; } .an-2 summary { min-height: 36px; display: flex; align-items: center; font-size: 13px; font-weight: 600; color: var(--accent); cursor: pointer; }
 .lab-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; } .lab-card { display: flex; flex-direction: column; gap: 4px; padding: 10px; border: 1px solid var(--line); border-radius: var(--r-12); background: var(--card); color: var(--ink); text-decoration: none; font-size: 13.5px; line-height: 1.5; } .lab-card:hover { border-color: var(--accent); } .lab-card > button:first-child { border: 0; background: transparent; padding: 0; text-align: left; display: flex; flex-direction: column; gap: 4px; } .lab-card small { color: var(--ink-3); } .lc-fig { display: grid; place-items: center; height: 92px; pointer-events: none; } .lc-fig svg { max-width: 100%; max-height: 92px; width: 100% !important; height: 92px; }
