@@ -2,7 +2,7 @@
 // 対応：+ - * / ^、暗黙の積（2x, x(x+1), xe^x）、sin x のような括弧なし引数、
 //       sin^2 x、|x|、√、π、θ、{ } を括弧として扱う
 
-export const FILE_VERSION = '0.1.1';
+export const FILE_VERSION = '0.1.27';
 const FUNC_NAMES = ['arcsin', 'arccos', 'arctan', 'asin', 'acos', 'atan', 'sinh', 'cosh', 'tanh',
   'sin', 'cos', 'tan', 'exp', 'log', 'ln', 'sqrt', 'abs', 'floor', 'ceil', 'sign'];
 const CONST_NAMES = ['pi', 'e'];
@@ -26,7 +26,7 @@ export const FN = {
   asin: Math.asin, acos: Math.acos, atan: Math.atan,
   arcsin: Math.asin, arccos: Math.acos, arctan: Math.atan,
   sinh: Math.sinh, cosh: Math.cosh, tanh: Math.tanh,
-  exp: Math.exp, log: Math.log, ln: Math.log, sqrt: Math.sqrt, abs: Math.abs,
+  exp: Math.exp, log: Math.log, ln: Math.log, log10: Math.log10, log2: Math.log2, sqrt: Math.sqrt, abs: Math.abs,
   floor: Math.floor, ceil: Math.ceil, sign: Math.sign, pow: rpow,
 };
 
@@ -40,9 +40,16 @@ function subscript(s, i, letter) {
   return { sub: '', next: i };
 }
 
+// 書き方の違いだけの文字をそろえる：全角 → 半角、x² → x^(2)、R₁ → R_1、・ → *、** → ^
+const SUP = '⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻', SUB = '₀₁₂₃₄₅₆₇₈₉';
+export const plainChars = (s) => String(s)
+  .replace(/[！-～]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xfee0)).replace(/　/g, ' ')
+  .replace(/[⁺⁻]?[⁰¹²³⁴-⁹]+/g, m => `^(${[...m].map(c => '0123456789+-'[SUP.indexOf(c)]).join('')})`)
+  .replace(/[₀-₉]+/g, m => '_' + [...m].map(c => SUB.indexOf(c)).join(''))
+  .replace(/µ/g, 'μ').replace(/Ω/g, 'Ω').replace(/[−–]/g, '-').replace(/[×·・⋅∙]/g, '*').replace(/\*\*/g, '^');
+
 function tokenize(src) {
-  const s = src
-    .replace(/[−–]/g, '-').replace(/[×·]/g, '*').replace(/÷/g, '/')
+  const s = plainChars(src).replace(/÷/g, '/')
     .replace(/≤/g, '<=').replace(/≥/g, '>=');
   const out = [];
   let i = 0;
@@ -55,7 +62,7 @@ function tokenize(src) {
       // 指数表記（1.6e-19・2E3）。e^x の e とは、直後が数字か符号＋数字かで見分ける
       const ex = /^[eE][+-]?\d+/.exec(s.slice(j)); if (ex) j += ex[0].length;
       const v = parseFloat(s.slice(i, j));
-      if (Number.isNaN(v)) throw new Error('数の書き方が正しくありません');
+      if (Number.isNaN(v) || (s.slice(i, j).match(/\./g) || []).length > 1) throw new Error('数の書き方が正しくありません');
       out.push({ k: 'num', v });
       i = j; continue;
     }
@@ -63,6 +70,8 @@ function tokenize(src) {
     if (c === 'θ') { out.push({ k: 'var', v: 'θ' }); i++; continue; }
     if (/[αβγδεζηκλμνξρστφχψωΓΔΘΛΣΦΨΩħ]/.test(c)) { const u = subscript(s, i + 1, c); out.push({ k: 'var', v: c + u.sub }); i = u.next; continue; }
     if (c === '√') { out.push({ k: 'func', v: 'sqrt' }); i++; continue; }
+    // 底のついた対数：log10(x)・log2(x)・log_10 x・log_{10}(x)。log10 だけなら今まで通り log(10)
+    const lg = /^log(?:_\{(10|2)\}|_(10|2)(?!\d)|(10|2)(?=\s*\())/.exec(s.slice(i)); if (lg) { out.push({ k: 'func', v: 'log' + (lg[1] || lg[2] || lg[3]) }); i += lg[0].length; continue; }
     if (/[a-zA-Z]/.test(c)) {
       let j = i;
       while (j < s.length && /[a-zA-Z]/.test(s[j])) j++;
@@ -84,7 +93,7 @@ function tokenize(src) {
 }
 
 class Parser {
-  constructor(tokens) { this.t = tokens; this.i = 0; }
+  constructor(tokens) { this.t = tokens; this.i = 0; this.abs = 0; }   // abs：開いている | の数（かっこの中では数え直す）
   peek() { return this.t[this.i]; }
   next() { return this.t[this.i++]; }
   is(k) { const p = this.peek(); return p && p.k === k; }
@@ -114,8 +123,9 @@ class Parser {
   }
   startsFactor() {
     const p = this.peek();
-    return p && (p.k === 'num' || p.k === 'var' || p.k === 'const' || p.k === 'func' || p.k === '(');
+    return p && (p.k === 'num' || p.k === 'var' || p.k === 'const' || p.k === 'func' || p.k === '(' || (p.k === '|' && !this.abs));   // 2|x|・|x||y|
   }
+  inParen(f) { const a = this.abs; this.abs = 0; const r = f(); this.abs = a; return r; }
   parseTerm() {
     let a = this.parseUnary();
     for (;;) {
@@ -145,10 +155,10 @@ class Parser {
     if (tok.k === 'const') return { t: 'const', n: tok.v };
     if (tok.k === 'var') return { t: 'var', n: tok.v };
     if (tok.k === '(') {
-      const e = this.parseExpr();
+      const e = this.inParen(() => this.parseExpr());
       if (this.is(',')) { // 括弧内の組 (a, b)：点・媒介変数表示
         const items = [e];
-        while (this.is(',')) { this.next(); items.push(this.parseExpr()); }
+        while (this.is(',')) { this.next(); items.push(this.inParen(() => this.parseExpr())); }
         this.expect(')');
         return { t: 'tuple', items };
       }
@@ -156,7 +166,7 @@ class Parser {
       return e;
     }
     if (tok.k === '|') {
-      const e = this.parseExpr();
+      this.abs++; const e = this.parseExpr(); this.abs--;
       this.expect('|');
       return { t: 'call', f: 'abs', a: e };
     }
@@ -165,7 +175,7 @@ class Parser {
       if (this.is('^')) { this.next(); exponent = this.parseUnary(); } // sin^2 x
       let arg;
       if (this.is('(')) {
-        this.next(); arg = this.parseExpr(); this.expect(')');
+        this.next(); arg = this.inParen(() => this.parseExpr()); this.expect(')');
       } else {
         // 括弧なし引数：sin 2x → sin(2x)。次の関数の前で止まる
         //   √ だけは、直後の数か文字1つに掛かる（√3V は (√3)V）
@@ -174,6 +184,8 @@ class Parser {
           arg = { t: 'bin', op: '*', a: arg, b: this.parsePower(), implicit: true };
         }
       }
+      // sin^-1 x は 1/sin x ではなく逆関数
+      if (exponent && ['sin', 'cos', 'tan'].includes(tok.v) && exponent.t === 'neg' && exponent.a.t === 'num' && exponent.a.v === 1) return { t: 'call', f: 'arc' + tok.v, a: arg };
       const call = { t: 'call', f: tok.v, a: arg };
       return exponent ? { t: 'bin', op: '^', a: call, b: exponent } : call;
     }
@@ -247,7 +259,7 @@ function prec(ast) {
   return 9;
 }
 const TEX_FN = {
-  sin: '\\sin', cos: '\\cos', tan: '\\tan', log: '\\ln', ln: '\\ln', exp: '\\exp',
+  log10: '\\log_{10}', log2: '\\log_{2}', sin: '\\sin', cos: '\\cos', tan: '\\tan', log: '\\ln', ln: '\\ln', exp: '\\exp',
   asin: '\\arcsin', acos: '\\arccos', atan: '\\arctan', arcsin: '\\arcsin', arccos: '\\arccos', arctan: '\\arctan',
   sinh: '\\sinh', cosh: '\\cosh', tanh: '\\tanh',
 };

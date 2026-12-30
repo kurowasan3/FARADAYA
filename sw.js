@@ -4,7 +4,7 @@
 //   本文の塊用 … faradaya-chunks（data/b/<塊>.json?h=<中身のハッシュ>。URL が中身で決まるので「まずキャッシュ」。
 //                 一覧（data/index.json）を取り直したときに，一覧に無くなった塊・古いハッシュの塊を消す）
 // 本文の塊以外は「まずネットワーク、つながらなければキャッシュ」なので、更新はすぐ反映される。
-const VERSION = 'faradaya-v0.1.1';
+const VERSION = 'faradaya-v0.1.27';
 const FILES = [
   "./",
   "index.html",
@@ -39,6 +39,7 @@ const FILES = [
   "js/lab/plot.js",
   "js/lab/library.js",
   "js/lab/lab.js",
+  "js/lab/saves.js",
   "js/lab/semiphys.js",
   "js/lab/semi.js",
   "privacy.html",
@@ -126,9 +127,10 @@ self.addEventListener('install', (e) => {
   })());
 });
 
+// 消すのは FARADAYA の古いキャッシュだけ（保存領域は同じサイトに置いた別のアプリと共通）
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys()
-    .then((keys) => Promise.all(keys.filter((k) => k !== VERSION && k !== CHUNK_CACHE && !k.startsWith(DATA_PREFIX)).map((k) => caches.delete(k))))
+    .then((keys) => Promise.all(keys.filter((k) => k.startsWith('faradaya-') && k !== VERSION && k !== CHUNK_CACHE && !k.startsWith(DATA_PREFIX)).map((k) => caches.delete(k))))
     .then(() => self.clients.claim()));
 });
 

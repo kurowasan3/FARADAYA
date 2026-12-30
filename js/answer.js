@@ -17,9 +17,9 @@
 //   ラベルの 〔mA〕 は、その単位で答える欄。答えに「4 mA」と単位を付けて書いてもよい（違う単位なら知らせる）
 //   数の後ろの単位（18個、120° など）は表示用で、採点では無視する。
 
-import { parse, compile, freeVars, toTeX, toPlain } from './parser.js';
+import { parse, compile, freeVars, toTeX, toPlain, plainChars } from './parser.js';
 
-export const FILE_VERSION = '0.1.1';
+export const FILE_VERSION = '0.1.27';
 
 const SELF_WORDS = /^(証明|図示|記述|略|解答参照)/;
 const UNIT_RE = /(°|個|通り|桁|本|人|回|枚|組|点|色|日|番目|倍|秒|分|円|度|段|列|行|面|辺|頂点|種類)$/;
@@ -94,7 +94,7 @@ function parseField(src) {
 
 // ---------------------------------------------------------------- 論理式
 export function parseBool(src) {
-  const s = String(src).normalize('NFKC').replace(/[’′`]/g, "'").replace(/\s+/g, ' ').trim(), t = [];
+  const s = String(src).normalize('NFKC').replace(/([A-Za-z](?:_?\d+)?)[\u0304\u0305]/g, "$1'").replace(/\band\b/gi, '*').replace(/\bor\b/gi, '+').replace(/\bxor\b/gi, '^').replace(/\bnot\b/gi, '!').replace(/[’′`]/g, "'").replace(/\s+/g, ' ').trim(), t = [];
   for (let i = 0; i < s.length; i++) {
     const c = s[i]; if (c === ' ') continue;
     if (/[A-Za-z]/.test(c)) { const m = /^[A-Za-z](?:_?\d+|_[A-Za-z])?/.exec(s.slice(i))[0]; t.push({ k: 'v', v: m.replace('_', '').replace(/^[a-z]/, (x) => x.toUpperCase()) }); i += m.length - 1; } else if (c === '0' || c === '1') t.push({ k: 'c', v: +c });
@@ -129,8 +129,12 @@ function checkBool(text, f) {
 export const labelUnit = (label) => { const m = /〔([^〕]+)〕/.exec(String(label || '').replace(/\$/g, '')); return m ? m[1] : null; };
 function dropUnit(t, label) {
   const u = labelUnit(label); if (!u) return t;
-  const n = (x) => x.normalize('NFKC').replace(/[µμ]/g, 'u').replace(/Ω|ohm/gi, 'Ω').replace(/\s/g, ''), m = /^([-+]?[\d.]+(?:[eE][-+]?\d+)?)\s*([A-Za-zµμΩ%°][A-Za-zµμΩ/²³⁻·\d]*)$/.exec(t.normalize('NFKC')); if (!m) return t;
-  if (n(m[2]) === n(u)) return m[1];
+  const n = (x) => plainChars(x).replace(/μ/g, 'u').replace(/Ω|ohm/gi, 'Ω').replace(/[\s^()*]/g, '');
+  // 「10/7 mA」「10^16 cm⁻³」のように、式のあとに付けた単位も外す（前の部分だけで数になるとき）
+  const num = (x) => { try { return freeVars(parse(x)).size === 0; } catch { return false; } };
+  t = t.replace(/\s*(?:〔([^〕]+)〕|\[([^\]]+)\])$/, (_, a, b) => ' ' + (a || b)).trim();
+  for (let k = 1; k < t.length; k++) if (n(t.slice(k)) === n(u) && !/^[\s^()*]/.test(t.slice(k)) && num(t.slice(0, k))) return t.slice(0, k).trim();
+  const m = /^(.*[\d.)])\s*([A-Za-zμΩ%][A-Za-zμΩ/]*)$/.exec(t); if (!m || !num(m[1])) return t;
   if (/^(?:[kMGmunpµμ]?(?:V|A|Ω|W|Hz|F|H|S|J|C|T|s|m)|dB|%|°)$/.test(m[2])) throw new Error(`単位は ${u} で答えてください`);
   return t;
 }
@@ -200,6 +204,10 @@ function cmp(l, r, op) {
 // ---------------------------------------------------------------- 採点
 function rng(seed) { let x = seed >>> 0; return () => { x = (x * 1664525 + 1013904223) >>> 0; return x / 4294967296; }; }
 const close = (a, b) => Math.abs(a - b) <= 1e-7 * Math.max(1, Math.abs(a), Math.abs(b));
+// 数どうし：1e-9 のような小さい答えも、割合で比べる（正解が 0 のときだけ、計算の丸めの分を許す）
+const closeNum = (e, b) => Math.abs(e - b) <= (e === 0 ? 1e-12 : 1e-7 * (Math.abs(e) >= 0.01 ? Math.max(1, Math.abs(e)) : Math.abs(e)));
+// 大文字と小文字だけが違う文字（K と k）は、書き方の誤りとして知らせる（不正解として記録しない）
+const extraError = (extra, vars) => { const near = extra.filter(v => [...vars].some(w => w !== v && w.toLowerCase() === v.toLowerCase())); return near.length ? { ok: false, error: `「${near.join('，')}」は、大文字と小文字を問題文に合わせてください`, syntax: true } : { ok: false, error: `この答えでは使わない文字「${extra.join('，')}」が入っています` }; };
 
 // 組（座標）も含めた比較
 function sameAny(u, e) {
@@ -237,11 +245,11 @@ function sameAntiderivative(u, e) {
 function sameValue(u, e) {
   const vars = [...new Set([...freeVars(e.ast), ...freeVars(u.ast)])];
   const extra = [...freeVars(u.ast)].filter(v => !freeVars(e.ast).has(v));
-  if (extra.length) return { ok: false, error: `この答えでは使わない文字「${extra.join('，')}」が入っています` };
+  if (extra.length) return extraError(extra, freeVars(e.ast));
   if (!vars.length) {
     const a = e.fn({}), b = u.fn({});
     if (Number.isInteger(a) && Number.isInteger(b)) return { ok: a === b };   // 2進数のような大きな整数は、ぴったり比べる
-    return { ok: Number.isFinite(a) && Number.isFinite(b) && close(a, b) };
+    return { ok: Number.isFinite(a) && Number.isFinite(b) && closeNum(a, b) };
   }
   for (const mode of ['pos']) {   // 回路の定数・物理量は正の値として比べる（√ や log の中が負にならないように）
     const r = rng(7 + mode.length);
@@ -263,16 +271,34 @@ function sameValue(u, e) {
   return { ok: false, error: '値を確かめられませんでした' };
 }
 
-function cleanUser(text, label) {
-  let t = String(text || '').trim().replace(/[，、]/g, ',').replace(/[　]/g, ' ').replace(/°/g, '');
-  // 「a = 3」「y=…」の左辺を外す（ラベルと同じ、または1文字の変数のとき）
-  const m = t.match(/^([A-Za-zθα-ω][A-Za-z0-9_]*|\([^)]*\))\s*=(?!=)\s*/);
-  if (m && !/[<>]/.test(t)) t = t.slice(m[0].length);
+// 正解の式で使う文字
+function fieldVars(f) {
+  const o = new Set(); if (!f) return o;
+  for (const v of [f.value, ...(f.items || []), ...(f.cases || []).map(c => c.val)]) if (v && v.ast) freeVars(v.ast, o);
+  return o;
+}
+const FN_WORD = 'arcsin|arccos|arctan|asin|acos|atan|sinh|cosh|tanh|sin|cos|tan|exp|log|ln|sqrt|abs|pi|theta';
+// 答えの書き方の違いをそろえる（入力欄の下の表示と採点で同じものを使う）
+export function cleanUser(text, field) {
+  let t = plainChars(text || '').trim().replace(/、/g, ',').replace(/\s*[〔[]°[〕\]]$/, '').replace(/°/g, '');
+  // 「V_o = 3」「v(t)=…」「I≒3」「約 3」の前の部分を外す
+  if (!/[<>]/.test(t)) t = t.replace(/^(?:[A-Za-zα-ωΑ-Ωħ|][^=≒≈<>+*]{0,20}|\([^)]*\))\s*(?:=(?!=)|[≒≈])\s*/, '');
+  t = t.replace(/^(?:=|≒|≈|約|およそ)\s*/, '');
+  if (field && field.kind === 'set') t = t.replace(/または|および|と/g, ',');
+  if (!field || field.kind === 'expr') t = t.replace(/^([-+]?\d{1,3}(?:,\d{3})+)(?=$|[.\s\D])/, m => m.replace(/,/g, ''));   // 12,500
+  t = t.replace(/(\d)\s*[xX]\s*(?=10\s*\^)/g, '$1*');   // 3x10^-3
+  if (field) t = dropUnit(t, field.label);
+  const vars = fieldVars(field);
+  // V_m を Vm、ω を w と書いた答え。別々の文字の積とまぎれるとき（どちらの文字も答えに使うとき）は読みかえない
+  const alias = new Map();
+  for (const v of vars) { const m = /^(.)_([A-Za-zπα-ω]+)$/.exec(v); if (m && !(vars.has(m[1]) && [...m[2]].every(c => vars.has(c)))) alias.set(m[1] + m[2], v); }
+  if (alias.size) t = t.replace(new RegExp(`${FN_WORD}|${[...alias.keys()].sort((a, b) => b.length - a.length).join('|')}`, 'g'), m => alias.get(m) || m);
+  if (vars.has('ω') || vars.has('ω_0')) if (!vars.has('w')) t = t.replace(/w/g, 'ω');
   return stripUnit(t).s;
 }
 
-function parseUserValue(text, label) {
-  const t = dropUnit(cleanUser(text, label), label);
+function parseUserValue(text, field) {
+  const t = cleanUser(text, field);
   if (!t) throw new Error('答えが空です');
   const ast = parse(t);
   return { ast, fn: compile(ast) };
@@ -332,11 +358,17 @@ function samplePoints(vars, conds, { avoidBoundary }) {
 }
 
 function checkRange(userText, cond) {
+  const r = checkRange1(userText, cond);
+  // 「K>0, K<6」のカンマは「かつ」のつもりでも書くので、その読み方でも確かめる
+  if (r.ok || r.syntax || !/[,，、]/.test(userText)) return r;
+  return checkRange1(String(userText).replace(/[,，、]/g, ' かつ '), cond).ok ? { ok: true } : r;
+}
+function checkRange1(userText, cond) {
   let u;
   try { u = parseCond(String(userText).trim().replace(/[，、]/g, ',').replace(/°/g, '')); }
   catch (e) { return { ok: false, error: e.message, syntax: true }; }
   const extra = [...u.vars].filter(v => !cond.vars.has(v));
-  if (extra.length && cond.vars.size) return { ok: false, error: `この答えでは使わない文字「${extra.join('，')}」が入っています` };
+  if (extra.length && cond.vars.size) return extraError(extra, cond.vars);
   const vars = new Set([...cond.vars, ...u.vars]);
   if (!vars.size) return { ok: u.kind === cond.kind };
   const pts = samplePoints(vars, [cond, u], { avoidBoundary: false });
@@ -376,7 +408,7 @@ export function checkField(field, input) {
     if (input.mode === 'cases') {
       const rows = input.rows.filter(r => r.cond.trim() || r.val.trim());
       if (!rows.length) return { ok: false, error: '答えが空です', syntax: true };
-      const user = rows.map(r => ({ cond: parseCond(String(r.cond).replace(/°/g, '')), val: parseUserValue(r.val, field.label) }));
+      const user = rows.map(r => ({ cond: parseCond(String(r.cond).replace(/°/g, '')), val: parseUserValue(r.val, field) }));
       if (field.kind === 'cases') return checkCases(user, field.cases);
       if (field.kind === 'expr') return checkCases(user, [{ cond: ALL, val: field.value }]);
       return { ok: false, error: 'この答えは場合分けせずに書きます' };
@@ -386,16 +418,16 @@ export function checkField(field, input) {
     switch (field.kind) {
       case 'bool': return checkBool(text, field);
       case 'expr': {
-        const u = parseUserValue(text, field.label);
+        const u = parseUserValue(text, field);
         if (!field.tol) return sameValue(u, field.value);
         const x = freeVars(u.ast).size ? NaN : u.fn({}), y = field.value.fn({});
         return Number.isFinite(x) ? { ok: Math.abs(x - y) <= field.tol * Math.abs(y) } : { ok: false, error: '数で答えてください' };
       }
-      case 'cases': return checkCases([{ cond: ALL, val: parseUserValue(text, field.label) }], field.cases);
+      case 'cases': return checkCases([{ cond: ALL, val: parseUserValue(text, field) }], field.cases);
       case 'range': return checkRange(cleanRange(text), field.cond);
       case 'set': {
-        const items = splitTop(cleanUser(text, field.label).replace(/^\{|\}$/g, ''), [',']).flatMap(expandPM)
-          .map(t => parseUserValue(t, field.label));
+        const items = splitTop(cleanUser(text, field).replace(/^\{|\}$/g, ''), [',']).flatMap(expandPM)
+          .map(t => parseUserValue(t, field));
         if (items.length !== field.items.length) return { ok: false, error: items.length < field.items.length ? 'まだ足りない値があります' : null };
         const used = new Set();
         for (const e of field.items) {
@@ -406,13 +438,13 @@ export function checkField(field, input) {
         return { ok: true };
       }
       case 'tuple': {
-        const v = parseUserValue(text, field.label);
+        const v = parseUserValue(text, field);
         const items = v.ast.t === 'tuple' ? v.ast.items.map(a => ({ ast: a, fn: compile(a) })) : [v];
         if (items.length !== field.items.length) return { ok: false, error: `${field.items.length}つの値を (a, b) の形で答えます` };
         return { ok: field.items.every((e, i) => sameValue(items[i], e).ok) };
       }
       case 'ratio': {
-        const u = cleanUser(text).replace(/\s/g, '').split(':').map(t => compile(parse(t))({}));
+        const u = cleanUser(text, field).replace(/\s/g, '').split(':').map(t => compile(parse(t))({}));
         if (u.length !== field.items.length || u.some(x => !Number.isFinite(x))) return { ok: false, error: `${field.items.length}つの数を a:b の形で答えます` };
         const e = field.items;
         return { ok: u.every((x, i) => close(x * e[0], u[0] * e[i])) };
@@ -424,14 +456,15 @@ export function checkField(field, input) {
   return { ok: false };
 }
 function cleanRange(t) {
-  return String(t).trim().replace(/^[A-Za-zα-ω]\s*は\s*/, '');
+  return plainChars(t).trim().replace(/^[A-Za-zα-ω]\s*は\s*/, '');
 }
 
 // ---------------------------------------------------------------- 表示
+const isNumber = (src) => { try { return freeVars(parse(src)).size === 0; } catch { return false; } };
 export function fieldHint(f) {
   switch (f.kind) {
     case 'bool': return "例：A'B+C（否定は '）";
-    case 'expr': return f.tol ? '有効数字 2〜3 桁の数で' : '';
+    case 'expr': return f.tol ? '有効数字 2〜3 桁の数で' : isNumber(f.value.src) ? '丸めずに（例：2/3）' : '';   // 丸めた小数は不正解になるので、先に知らせる
     case 'set': return `${f.items.length}つの値をカンマで区切って（順不同）`;
     case 'tuple': return `(${f.items.map((_, i) => 'abcde'[i]).join(', ')}) の形で`;
     case 'ratio': return `${f.items.map((_, i) => 'abcde'[i]).join(':')} の形で`;

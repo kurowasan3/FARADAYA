@@ -15,7 +15,7 @@ import * as M_UI from './ui.js';
 import * as M_DRILL from './drill.js';
 import * as M_STORE from './store.js';
 import { freshState, createStore, audit, repair, makeBackup, readBackup, restoreState, counts, mergeState, BROKEN_PREFIX } from './store.js';
-import { parseBool, boolTeX, parseSpec, checkField, fieldHint, fieldUnit, fieldTeX, condTeX, exprTeX } from './answer.js';
+import { parseBool, boolTeX, parseSpec, checkField, fieldHint, fieldUnit, fieldTeX, condTeX, exprTeX, cleanUser } from './answer.js';
 import { ICON, play, setSound, applyTheme, stopPageBounce, BIRD_SVG, BIRD_NAME, birdMessage } from './ui.js';
 import { renderDrillHome } from './drill.js';
 import { bigOps, formatSolution, solutionSections } from './solution.js';
@@ -25,8 +25,9 @@ import * as M_SOL from './solution.js';
 import { staticSVG } from './lab/draw.js';
 import { LIB, libById, docFrom } from './lab/library.js';
 import { createLab, decodeDoc } from './lab/lab.js';
-import { cleanDoc, emptyDoc } from './lab/editor.js';
+import { cleanDoc, cleanSet, emptyDoc } from './lab/editor.js';
 import { createSemi } from './lab/semi.js';
+import { createSaves, SAVE_MAX, AUTO_MAX } from './lab/saves.js';
 import { CARDS, cardById, problemById, unitById, subjectById } from './content.js';
 import { review, retrievability, dayKey } from './scheduler.js';
 import {
@@ -36,7 +37,7 @@ import {
 import { techMastery, techCandidates, masterChecklist, makeCtx, transferTargets, transferWhy, MASTER, STATUS, TRANSFER, TRANSFER_KIND } from './mastery.js';
 import { currentView, archivedOf, logTag, statTag, currentStat, isCurrentLog } from './revisions.js';
 
-const VERSION = '0.1.1';
+const VERSION = '0.1.27';
 const KEY = 'faradaya.v1';
 let sync = null, syncApplying = false, syncStatus = null;   // アカウントと同期（initSync で用意）
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -144,7 +145,7 @@ async function firstSyncAfterLogin() {
       options: [{ key: 'merge', label: '合わせる（両方の記録を残す）', cls: 'primary' },
         { key: 'remote', label: 'アカウントの記録だけを使う（この端末の分は書き出してから消す）' }] });
     if (k === 'remote') {
-      download(`faradaya-この端末の記録-${dayKey()}.json`, JSON.stringify(makeBackup(state, VERSION), null, 1), 'application/json');
+      download(`faradaya-この端末の記録-${dayKey()}.json`, JSON.stringify({ ...makeBackup(state, VERSION), circuits: saves.dump() || undefined }, null, 1), 'application/json');
       // 端末の記録を空にしてから同期すると、アカウントの記録だけになる（設定は端末のまま）
       //   fence：ほかのタブに残っている古い記録が、あとで持ち込まれないようにする
       const next = { ...freshState(), settings: state.settings, practice: state.practice, settingsAt: state.settingsAt, graphExprs: state.graphExprs, graph3Exprs: state.graph3Exprs, graphCExprs: state.graphCExprs, graphVExprs: state.graphVExprs };
@@ -321,20 +322,21 @@ function mountGraph(host, exprs, { view: bounds, sliders, sketch = false, hidden
   return g;
 }
 
+const fmtParam = (x) => (x && Math.abs(x) < 1e-3 ? (+x.toPrecision(3)).toExponential() : String(+x.toPrecision(4)));   // 入力欄に収まる長さ
 function renderSliders(box, g, onChange = null) {
   const names = g.paramNames();
   box.innerHTML = names.map(n => {
-    const v = g.params[n];
+    const v = g.params[n], a = Math.abs(v), R = v && (a > 10 || a < 0.1) ? +(10 ** Math.floor(Math.log10(a) + 1 + 1e-9)).toPrecision(3) : 10;   // 1e-6 や 4700 も動かせる範囲にする
     return `<div class="slider" data-p="${esc(n)}">
       <span class="name">${esc(n)}</span>
-      <input type="range" min="-10" max="10" step="0.05" value="${v}" aria-label="${esc(n)} の値">
-      <input type="number" step="0.1" value="${+v.toFixed(2)}" aria-label="${esc(n)} の値">
+      <input type="range" min="${-R}" max="${R}" step="${+(R / 200).toPrecision(3)}" value="${v}" aria-label="${esc(n)} の値">
+      <input type="number" step="any" value="${fmtParam(v)}" aria-label="${esc(n)} の値">
     </div>`;
   }).join('');
   $$('.slider', box).forEach(row => {
     const n = row.dataset.p;
     const [range, num] = $$('input', row);
-    range.addEventListener('input', () => { g.setParam(n, +range.value); num.value = (+range.value).toFixed(2); onChange && refreshNotes(); });
+    range.addEventListener('input', () => { g.setParam(n, +range.value); num.value = fmtParam(+range.value); onChange && refreshNotes(); });
     num.addEventListener('change', () => {
       const v = parseFloat(num.value); if (!Number.isFinite(v)) return;
       if (v > +range.max) range.max = Math.ceil(v); if (v < +range.min) range.min = Math.floor(v);
@@ -363,8 +365,30 @@ function saveSession() {
   const i = session.i + (answered ? 1 : 0);
   try {
     if (i >= session.steps.length) localStorage.removeItem(SKEY);
-    else localStorage.setItem(SKEY, JSON.stringify({ steps: session.steps, i, results: session.results, cfg: session.cfg, t: Date.now() }));
+    else localStorage.setItem(SKEY, JSON.stringify({ steps: session.steps, i, results: session.results, cfg: session.cfg, dr: (!answered && session.snap && session.snap()) || undefined, t: Date.now() }));
   } catch { /* 保存できない環境では再開できないだけ */ }
+}
+// 解いている途中で画面を閉じる・隠す（スマホではそのまま終了することがある）：入力・ヒント・判定の回数も残す
+window.addEventListener('pagehide', () => { if (session && !session.shown) saveSession(); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && session && !session.shown) saveSession(); });
+// 解いている途中・答え合わせのあとに、解法カードなどへ移る：画面をそのまま取っておき、戻ったら続きから見せる
+//   （作り直すと、入力・解説が消え、答え終えた問題をもう一度解かせて二重に記録してしまう）
+function keepStep() {
+  const node = session && !session.shown && view.querySelector(':scope > .written');
+  if (node) session.kept = { i: session.i, node, y: window.scrollY, t: Date.now() };
+}
+function returnStep() {
+  const k = session.kept;
+  if (!k || k.i !== session.i) return false;
+  session.kept = null;
+  document.body.classList.add('immersive');
+  view.replaceChildren(k.node);
+  $$('.afig-host[data-on]', k.node).forEach((h) => { delete h.dataset.on; h.innerHTML = ''; const sl = h.parentElement.querySelector('.afig-sl'); if (sl) sl.innerHTML = ''; });   // 図は画面を移るときに片づけたので描き直す
+  mountAnswerFigures(k.node);
+  session.clock?.(Date.now() - k.t);
+  watchAnswerBar();
+  window.scrollTo(0, k.y);
+  return true;
 }
 function clearSavedSession() { try { localStorage.removeItem(SKEY); } catch { /* なし */ } }
 function savedSession() {
@@ -383,6 +407,7 @@ let timer = null;
 function stopTimer() { if (timer) { clearInterval(timer); timer = null; } }
 function route() {
   stopTimer();
+  keepStep();
   flushGraphSave();
   keepSearchScroll();   // 検索の画面を離れる：スクロール位置を faradaya.search.v1 に
   if (!ready) { view.innerHTML = '<p class="muted" style="padding:40px 4px">問題データを読み込んでいます…</p>'; return; }
@@ -430,7 +455,7 @@ function route() {
   }
   // 結果画面を見たあとに「今日」へ戻ったら、ホームを出す
   if (session && session.shown && !session.steps[session.i]) session = null;
-  if (session) return renderStep();
+  if (session) return returnStep() || renderStep();
   return renderToday();
 }
 window.addEventListener('hashchange', route);
@@ -481,8 +506,8 @@ function techChipsHTML(pid) {
 }
 function techHitsHTML(q) {
   if (!TECH || !q) return '';
-  const k = q.replace(/\s+/g, '');
-  const hits = TECH.list.filter(t => t.name.replace(/\s+/g, '').includes(k) || k.includes(t.name.replace(/[（(].*$/, '').replace(/\s+/g, ''))).slice(0, 3);
+  const k = M_CAT.normText(q), short = (t) => M_CAT.normText(t.name.replace(/[（(].*$/, ''));
+  const hits = TECH.list.filter(t => k && (M_CAT.textMatches(t.name, q) || (short(t) && k.includes(short(t))))).slice(0, 3);
   return hits.length ? `<div class="tech-hits">${hits.map(t => `<a class="tech-row" href="#tech=${esc(t.id)}"><b>解法</b><span>${techText(t.name)}</span><span class="muted small">${t.ids.length}問 ›</span></a>`).join('')}</div>` : '';
 }
 // 解法の問題から出題：選んだ難易度の中で、主な解法の問題を先に、未着手（やさしい順・頻出度の高い順）→ 久しぶりの順
@@ -505,14 +530,14 @@ async function withTech(fn) {
 function renderTechs(q = '') {
   if (!TECH) return withTech(() => renderTechs(q));
   const k = q.trim();
-  const match = (t) => !k || (t.name + t.summary).includes(k);
+  const match = (t) => M_CAT.textMatches(t.name + t.summary, k);
   const kindName = Object.fromEntries(TECH.kinds.map(x => [x.id, x.name]));
   view.innerHTML = `
     <div class="fade-in">
       <a class="back" href="#today">‹ 今日</a>
       <h1>解法から選ぶ</h1>
       <p class="sub">電気電子工学の考え方の型 ${TECH.list.length}枚。カードには考え方の要点・使う場面・注意点と、その解法を使う問題があります。</p>
-      <form class="search" id="tform" role="search"><input id="tq" type="search" placeholder="解法を探す（例：漸化式、内積、はさみうち）" value="${esc(k)}" aria-label="解法を探す"><button class="btn">探す</button></form>
+      <form class="search" id="tform" role="search"><input id="tq" type="search" placeholder="解法を探す（例：時定数、仮想短絡、カルノー図）" value="${esc(k)}" aria-label="解法を探す"><button class="btn">探す</button></form>
       ${TECH.groups.map(g => {
         const ts = TECH.list.filter(t => t.group === g.id && match(t));
         if (!ts.length) return '';
@@ -628,7 +653,7 @@ function recallBreakdownHTML(m) {
     ['解法を知らされずに完答', m.solo.length, '「浮かばなかった」と答えた問題を除く'],
     ['想起を確認（浮かんで完答）', m.recalled.length, '本人の回答'],
     ['浮かばなかったが完答', m.noRecall.length, '別の方法で解けた可能性'],
-    ['浮かんだが完答できず', m.missed.length, '実行（計算・場合分け）で崩れた'],
+    ['浮かんだが完答できず', m.missed.length, '式の立て方や計算で崩れた'],
     ['想起は未回答', m.unanswered.length, '成功にも失敗にも数えない'],
   ].filter(([, n]) => n);
   if (!rows.length) return '';
@@ -655,10 +680,10 @@ function nextActions() {
   if (n < 10) return [{ text: `まだ判定に使える記録が少ないため（${n}回）、得意・苦手や解法の習熟は保留しています。あと${10 - n}問ほど解くと判定が始まります。`, label: '今日の演習へ', href: '#today' }];
   const now = Date.now(), cut = now - 14 * 86400000;
   const recent = cur().log.filter(l => l.t >= cut), before = cur().log.filter(l => l.t < cut);
-  const rate = (ls) => ls.filter(l => l.g >= 3).length / ls.length;
+  const rate = (ls) => ls.filter(l => resultOf(l) === 'full').length / ls.length;
   const lastOf = new Map(); for (const l of cur().log) lastOf.set(l.p, l);
   if (recent.length >= 10 && before.length >= 10 && rate(recent) - rate(before) <= -0.15) {
-    const ids = [...lastOf.values()].filter(l => l.t >= cut && l.g < 3 && entryById.has(l.p)).map(l => l.p).slice(-8);
+    const ids = [...lastOf.values()].filter(l => l.t >= cut && resultOf(l) !== 'full' && entryById.has(l.p)).map(l => l.p).slice(-8);
     if (ids.length) acts.push({ text: `直近2週間の完答率（${Math.round(rate(recent) * 100)}%）が、それ以前（${Math.round(rate(before) * 100)}%）より下がっています。`, label: `最近完答できなかった問題を解き直す ${ids.length}問`, steps: ids.map(pid => ({ kind: 'problem', pid, why: '最近完答できなかった問題の解き直し' })) });
   }
   const due = dueEntries(cur()).length;
@@ -716,7 +741,7 @@ function techStrengthHTML() {
       ${cand.fresh.length ? `<h3>次に学ぶとよい解法</h3><p class="muted small" style="margin:0 0 4px">まだ学んでいない解法のうち、必須の前提を学び始めているもの（問題の多い順）。</p><div class="tech-list">${cand.fresh.slice(0, 3).map(t => row(t, `<span class="muted">${t.main.length}問</span>`)).join('')}</div>` : ''}
       ` : `<p class="muted" style="margin:0">解いた問題に結びつく解法ごとに、未学習・学習中・要復習・習得を判定します。</p>`}
       <details class="checks"><summary>判定の基準</summary><ul>
-        <li><b>習得</b>：完答 ${MASTER.full}問以上・解法を知らされずに完答 ${MASTER.solo}問以上（「浮かばなかった」と答えた問題を除く）・転用（違う2つの文脈で知らされずに完答）・3日以上あけて同じ問題をもう一度完答・得意度 ${Math.round(MASTER.score * 100)} 以上・完答した問題のどれかがまだ解き直しの時期になっていない（問題ごとの復習の記録がない古い記録だけでは確認できないので満たしません）。想起の質問に答えていない回は、想起の成功にも失敗にも数えません</li>
+        <li><b>習得</b>：自力で完答（ヒントなし・1回目の判定で正解・「自信なし」以外）${MASTER.full}問以上（結びつく問題がそれより少ない解法は、その全問）・解法を知らされずに完答 ${MASTER.solo}問以上（「浮かばなかった」と答えた問題を除く）・転用（違う2つの文脈で知らされずに完答）・3日以上あけて同じ問題をもう一度完答・得意度 ${Math.round(MASTER.score * 100)} 以上・完答した問題のどれかがまだ解き直しの時期になっていない（問題ごとの復習の記録がない古い記録だけでは確認できないので満たしません）。想起の質問に答えていない回は、想起の成功にも失敗にも数えません</li>
         <li><b>転用</b>の「違う文脈」は、問題データから分かる代理の指標（その解法の主な分野以外の問題か、ほかの解法も結びつく問題か）で、その解法を実際に使ったことを確かめたものではありません。「異なる文脈の問題で完答」は、応用力が身についたという判定ではありません</li>
         <li><b>要復習</b>：3問以上解いて得意度 50 未満、一度完答した問題を直近30日に解けなかった、または最後の2回が続けて完答でない</li>
         <li><b>学習中</b>：解いたことがあり、上のどちらでもない</li>
@@ -838,7 +863,7 @@ function renderToday() {
       </div>` : ''}
       ${firstRun ? '' : `<div class="c-list home-list">
         ${due ? row('id="review"', `復習待ち ${due}問`, '解き直す時期が来た問題だけを解く') : `<div class="c-row is-empty"><span class="c-row__body"><span class="c-row__title">復習待ちはありません</span></span></div>`}
-        ${weak ? row('id="weakgo"', `苦手な分野：${esc(weak.f.name)}`, `得意度 ${Math.round(weak.score * 100)}・${weak.n}問の結果${weak.n < 10 ? '・暫定' : ''}。この分野だけ演習する`) : ''}
+        ${weak ? row('id="weakgo"', `苦手な分野：${esc(weak.f.name)}`, `得意度 ${Math.round(weak.score * 100)}・${weak.n}問の結果${weak.tent ? '・暫定' : ''}。この分野だけ演習する`) : ''}
       </div>`}
       <form class="search home-search" id="sform" role="search">
         <input type="search" id="sq" placeholder="問題を探す（番号・語。例：テブナン、OP-003）" enterkeyhint="search" autocomplete="off" aria-label="問題を探す">
@@ -1002,7 +1027,7 @@ function filterResults(res, st) {
   if (k === 'marked') return res.filter(e => isMarked(e.id));
   if (k === 'due') { const d = new Set(dueEntries(cur()).map(e => e.id)); return res.filter(e => d.has(e.id)); }
   const last = new Map(); for (const l of cur().log) last.set(l.p, l);
-  return res.filter(e => { const l = last.get(e.id); return l && l.g < 3; });
+  return res.filter(e => { const l = last.get(e.id); return l && resultOf(l) !== 'full'; });
 }
 function sortResults(res, st) {
   const v = (e) => (e && e.v) || 2;
@@ -1049,7 +1074,7 @@ async function renderSearch(q) {
   view.innerHTML = `<div class="fade-in search-page">
     <div class="s-head">
       <form class="search" id="sform" role="search">
-        <input type="search" id="sq" value="${esc(q)}" placeholder="例：漸化式 確率、回転体、III-DIF-374" enterkeyhint="search" autocomplete="off" aria-label="検索の言葉">
+        <input type="search" id="sq" value="${esc(q)}" placeholder="例：テブナン、カルノー図、OP-003" enterkeyhint="search" autocomplete="off" aria-label="検索の言葉">
         <button class="btn" type="submit">検索</button>
       </form>
       <div class="s-filters" id="sfil"></div>
@@ -1079,11 +1104,11 @@ async function drawSearch({ restoreY = 0 } = {}) {
   $('#sopen').addEventListener('click', () => openSearchSheet());
   $$('[data-chip]').forEach(b => b.addEventListener('click', () => { dropChip(st, b.dataset.chip); searchChanged(); }));
   $('#sclear')?.addEventListener('click', () => { Object.assign(st, searchInit(q)); searchChanged(); });
-  let res, hiddenByLevel = 0;
+  let res, hiddenByLevel = 0, viaAlias = false;
   if (q) {
     try { res = await M_CAT.searchProblems(q, { levels: allLevels(st) ? null : st.levels }); }
     catch (e) { box.innerHTML = `<p class="muted">検索の索引を読めませんでした（${esc(e.message)}）。</p>`; return; }
-    hiddenByLevel = res.hiddenByLevel || 0;
+    hiddenByLevel = res.hiddenByLevel || 0; viaAlias = res.viaAlias;
   } else {
     const ls = new Set(st.levels);
     res = listOrder(BANK().filter(e => ls.has(e.lv)));
@@ -1100,18 +1125,19 @@ async function drawSearch({ restoreY = 0 } = {}) {
   const freshN = res.filter(e => !cur().problems[e.id]).length;
   const head = `<p class="s-count">全 ${total}問${narrowed ? `から <b>${res.length.toLocaleString('ja-JP')}問</b>` : ''}${res.length && st.status !== 'fresh' ? `（未着手 ${freshN.toLocaleString('ja-JP')}問）` : ''}</p>`;
   const exactRow = exact ? `<button class="c-row s-exact" id="sexact" data-pid="${esc(exact.id)}"><span class="c-row__body"><span class="c-row__title">${esc(exact.id)} を開く</span><span class="c-row__desc">${exact.th || ''}</span></span><span class="c-row__chev" aria-hidden="true">›</span></button>` : '';
+  const aliasNote = viaAlias ? '<p class="s-note">入力した言葉は教材に無いため、同じ意味の言葉で探しました。</p>' : '';
   const hiddenNote = hiddenByLevel ? `<p class="s-note">選んでいない難易度に、ほかに ${hiddenByLevel}問あります（「絞り込み」の難易度で広げられます）。</p>` : '';
   if (!res.length) {
     box.innerHTML = head + (found && narrowed ? `<p class="muted">この条件に合う問題はありません。条件を外してみてください。</p>`
       : hiddenByLevel ? `<p class="muted">選んだ難易度では見つかりませんでした。ほかの難易度に ${hiddenByLevel}問あります。「絞り込み」の難易度で広げてください。</p>`
-      : '<p class="muted">見つかりませんでした。言葉を短くしてみてください。</p>');
+      : '<p class="muted">見つかりませんでした。言葉を短くしてみてください。</p>') + techHitsHTML(q); math(box);
     return;
   }
   const size = state.practice.size;   // 演習の問題数だけは演習の設定を使う
   const fresh = res.filter(e => !cur().problems[e.id]);
   const pickIds = [...fresh, ...res.filter(e => cur().problems[e.id])].slice(0, size).map(e => e.id);
   const shown = Math.min(st.shown, res.length);
-  box.innerHTML = `${head}${exactRow}${hiddenNote}${techHitsHTML(q)}
+  box.innerHTML = `${head}${exactRow}${aliasNote}${hiddenNote}${techHitsHTML(q)}
     <div class="results">${res.slice(0, shown).map(e => resRow(e)).join('')}</div>
     ${res.length > shown ? `<button class="btn ghost block" id="smore">さらに表示（残り ${(res.length - shown).toLocaleString('ja-JP')}問）</button>` : ''}
     <button class="linkbtn s-share" id="sshare">この検索のリンクをコピー</button>
@@ -1220,8 +1246,7 @@ async function resumeSession(d) {
   try { await ensureBodies(steps.map(s => s.pid).filter(Boolean)); dataWarn(); }
   catch (e) { return loadFailed(e, () => resumeSession(d)); }
   // 進み具合の表示を保つため、解き終えた分も steps に残して i から始める
-  session = { steps: [...d.steps.slice(0, d.i), ...steps], i: d.i, results: Array.isArray(d.results) ? d.results : [], cfg: d.cfg || null };
-  saveSession();
+  session = { steps: [...d.steps.slice(0, d.i), ...steps], i: d.i, results: Array.isArray(d.results) ? d.results : [], cfg: d.cfg || null, draft: d.dr || null };
   studyStart = Date.now(); breakNotified = 0; lastActivity = Date.now();
   if (location.hash !== '#today') location.hash = '#today'; else route();
 }
@@ -1272,7 +1297,7 @@ function bindPlayerMenu() {
   btn.addEventListener('click', (ev) => { ev.stopPropagation(); set(panel.hidden); if (!panel.hidden) panel.querySelector('button')?.focus(); });
   // 図・グラフを開いたらメニューは閉じる（ブックマークは押したことが見えるよう開いたまま）
   panel.addEventListener('click', (ev) => { if (ev.target.closest('[data-graph-sheet], [data-fig-sheet]:not(.locked)')) set(false); });
-  const onDoc = (ev) => { if (!document.body.contains(btn)) { document.removeEventListener('click', onDoc); document.removeEventListener('keydown', onKey); return; } if (!panel.hidden && !panel.contains(ev.target)) set(false); };
+  const onDoc = (ev) => { if (!document.body.contains(btn)) { if (session?.kept?.node.contains(btn)) return; document.removeEventListener('click', onDoc); document.removeEventListener('keydown', onKey); return; } if (!panel.hidden && !panel.contains(ev.target)) set(false); };
   const onKey = (ev) => { if (ev.key === 'Escape' && !panel.hidden) { set(false); btn.focus(); } };
   document.addEventListener('click', onDoc);
   document.addEventListener('keydown', onKey);
@@ -1744,7 +1769,7 @@ function renderProblem(step) {
       </div>
       ${canGraph ? '<div class="btn-row"><button class="btn" id="showg">グラフで確かめる</button></div><div id="pg" style="margin-top:12px"></div><div class="sliders" id="psl"></div>' : ''}
       <div class="label">${gaveUp ? '次に同じ型を見たら、最初に何をする？' : 'この問題で最初に気づくべきことを1行で'}</div>
-      <textarea class="explain" id="explain" placeholder="例：交点の x 座標を出して1/6公式"></textarea>
+      <textarea class="explain" id="explain" placeholder="例：電源を殺して合成抵抗を出し、テブナン"></textarea>
       <p class="muted" style="margin:6px 2px 0">自分の言葉で書くと、次に初見の問題で方針が立ちやすくなります（任意）。</p>
       <button class="btn primary block" id="next" style="margin-top:14px">${session.i + 1 < session.steps.length ? '次へ' : '結果を見る'}</button>`;
     fb.appendChild(box);
@@ -1800,7 +1825,7 @@ function renderWritten(step, e) {
   const mode = answerMode();
   if (mode === 'self') spec = null;                       // 自己採点：入力用の答えがあっても使わない
   const useChoice = mode === 'choice' && !!spec && Array.isArray(b.ch) && b.ch.some(Boolean);
-  const t0 = Date.now();
+  let t0 = Date.now();
   currentFigure = b.fg ? { fg: b.fg, revealed: () => !!a.revealed } : null;
   const a = { conf: null, hint: false, revealed: false, sg: null, feel: null, log: null, min: null, attempts: 0, results: null, firstAllOk: null, disputes: [] };
   // 入力欄の状態：fields[k] = { f, part, mode: 'plain'|'cases', text, rows }
@@ -1811,6 +1836,26 @@ function renderWritten(step, e) {
     const opts = b.ch[k];
     if (opts && x.f.kind !== 'self') { x.mode = 'choice'; x.opts = opts; x.order = shuffle(opts.map((_, i) => i)); x.pick = null; }
   });
+  // 中断した所から：入力・自信度・ヒント・判定の回数を戻す（形の合わない部分は捨てる）
+  const dr = session.draft && session.draft.pid === e.id ? session.draft : null;
+  session.draft = null;
+  if (dr) {
+    if (CONF.some(c => c.id === dr.conf)) a.conf = dr.conf;
+    a.hint = !!(dr.hint && b.k);
+    if (spec && Number.isInteger(dr.n) && dr.n > 0) { a.attempts = dr.n; a.firstAllOk = false; }
+    if (dr.ms > 0) t0 -= Math.min(dr.ms, 6 * 3600000);
+    if (Array.isArray(dr.f) && dr.f.length === fields.length) fields.forEach((x, k) => {
+      const o = dr.f[k];
+      if (!o || (o.m === 'choice') !== (x.mode === 'choice')) return;
+      if (x.mode === 'choice') { if (Number.isInteger(o.p) && x.order.includes(o.p)) x.pick = o.p; return; }
+      if (typeof o.x === 'string') x.text = o.x;
+      if (o.m === 'cases' && x.f.kind === 'cases' && Array.isArray(o.r) && o.r.length) { x.mode = 'cases'; x.rows = o.r.map(c => ({ cond: String(c?.cond ?? ''), val: String(c?.val ?? '') })); }
+    });
+  }
+  session.snap = () => {
+    if (a.revealed || !(a.hint || a.attempts || fields.some(x => x.text || x.pick != null || x.mode === 'cases'))) return null;
+    return { pid: e.id, conf: a.conf, hint: a.hint ? 1 : 0, n: a.attempts, ms: Date.now() - t0, f: fields.map(x => x.mode === 'choice' ? { m: 'choice', p: x.pick } : { m: x.mode, x: x.text, r: x.mode === 'cases' ? x.rows : undefined }) };
+  };
   const typedFields = fields.filter(x => x.f.kind !== 'self' && x.mode !== 'choice');
   const inputNote = mode === 'choice' && spec && !useChoice ? '<p class="muted pen">この問題には選択肢がないので、答えを入力します。</p>' : '';
   const autoFields = fields.filter(x => x.f.kind !== 'self');
@@ -1844,6 +1889,7 @@ function renderWritten(step, e) {
     birdCheckBreak();
   };
   timer = setInterval(tick, 1000);
+  session.clock = (away) => { if (a.revealed) return; t0 += away; stopTimer(); timer = setInterval(tick, 1000); };   // ほかの画面を見ていた時間は数えない
 
   // ---------- 入力欄
   function drawInputs() {
@@ -1919,7 +1965,7 @@ function renderWritten(step, e) {
     const v = x.text.trim();
     if (!v || /^-?\d+(\.\d+)?$/.test(v)) { pv.textContent = ''; return; }
     try {
-      const t = x.f.kind === 'bool' ? boolTeX(parseBool(v)) : x.f.kind === 'range' ? condTeX(v) : x.f.kind === 'set' ? v.split(/[,，、]/).map(s => exprTeX(s.trim()) ?? s).join(',\\ ') : (exprTeX(v.replace(/^[^=<>]*=(?!=)/, '')) ?? null);
+      const t = x.f.kind === 'bool' ? boolTeX(parseBool(v)) : x.f.kind === 'range' ? cleanUser(v).split(',').map(condTeX).join(',\\ ') : x.f.kind === 'set' ? cleanUser(v, x.f).split(',').map(s => exprTeX(s.trim()) ?? s).join(',\\ ') : (exprTeX(cleanUser(v, x.f)) ?? null);
       if (t == null) throw new Error();
       tex(pv, t); pv.className = 'preview';
     } catch { pv.textContent = '…'; pv.className = 'preview err'; }
@@ -1996,15 +2042,14 @@ function renderWritten(step, e) {
       $('#judge').addEventListener('click', judge);
       $('#giveup')?.addEventListener('click', () => reveal());
     }
-    $('#hint')?.addEventListener('click', () => {
-      a.hint = true;
-      const h = document.createElement('div');
-      h.className = 'hint fade-in';
-      h.innerHTML = `<b>考え方</b>${b.k}`;
-      $('#hints').appendChild(h);
-      math(h);
-      actions();
-    });
+    $('#hint')?.addEventListener('click', () => { a.hint = true; showHint(); actions(); });
+  }
+  function showHint() {
+    const h = document.createElement('div');
+    h.className = 'hint fade-in';
+    h.innerHTML = `<b>考え方</b>${b.k}`;
+    $('#hints').appendChild(h);
+    math(h);
   }
 
   function checkOne(x) {
@@ -2042,6 +2087,8 @@ function renderWritten(step, e) {
     stopTimer();
     $$('#conf button').forEach(x => x.disabled = true);
     if (spec) {
+      // まちがえたあとに書き直した欄があれば、もう1回判定したことにする（1回目で正解した記録にしない）
+      if (a.firstAllOk === false && fields.some((x, k) => x.f.kind !== 'self' && !(a.results && a.results[k]))) a.attempts++;
       // 判定していない欄は、いま判定する（答えを見る前の最終状態）
       a.results = fields.map((x, k) => (a.results && a.results[k]) || checkOne(x));
       drawInputs();
@@ -2180,7 +2227,7 @@ function renderWritten(step, e) {
       <div class="label">手応え（任意）</div>
       <div class="feel" id="feel">${FEEL.map(f => `<button data-k="${f.k}"><b>${f.k}</b><span>${f.label}</span></button>`).join('')}</div>
       <div class="label">${sg === 'full' ? 'この問題で最初に気づくべきことを1行で（任意）' : 'どこで詰まった？（任意）'}</div>
-      <textarea class="explain" id="explain" placeholder="${sg === 'full' ? '例：交点の x 座標を出して1/6公式' : '例：(2) の場合分けで a=1 を落とした'}"></textarea>`;
+      <textarea class="explain" id="explain" placeholder="${sg === 'full' ? '例：電源を殺して合成抵抗を出し、テブナン' : '例：(2) で電流の向きを逆にとった'}"></textarea>`;
     // 「次へ」は下に固定（演習の列の最後に置いて sticky。読み進めても画面の下に残る）
     $('.written').insertAdjacentHTML('beforeend', `<div class="answer-bar next-bar" id="nbar"><button class="btn primary block" id="next">${session.i + 1 < session.steps.length ? '次へ' : '結果を見る'}</button></div>`);
     watchAnswerBar();
@@ -2201,7 +2248,10 @@ function renderWritten(step, e) {
   }
 
   drawInputs();
+  if (a.hint) showHint();
+  $$('#conf button').forEach(x => x.classList.toggle('on', x.dataset.c === a.conf));
   actions();
+  saveSession();
 }
 
 // 自信度と結果のずれへの一言：正解だが自信なし → 早めに復習／確実なのに解けず → 思い込みの確認
@@ -2238,7 +2288,7 @@ function bindRecall(pid, sg) {
     const tn = techText(t.name);
     $('#recallmsg').innerHTML = full
       ? (v === 3 ? `記録しました。解法が浮かばずに解けた回は、解法の習熟では「知らされずに完答」に数えません。<a href="#tech=${esc(t.id)}">「${tn}」の着眼点</a>を読んでおくと、次は浮かびやすくなります。` : '記録しました。')
-      : (v === 3 ? `記録しました。まず<a href="#tech=${esc(t.id)}">「${tn}」の要点と着眼点</a>を確認してから、類題で使ってみてください。` : '記録しました。解法は浮かんでいたので、解説と自分の答案のどこで分かれたか（計算・場合分け・条件の確認）を見直してください。');
+      : (v === 3 ? `記録しました。まず<a href="#tech=${esc(t.id)}">「${tn}」の要点と着眼点</a>を確認してから、類題で使ってみてください。` : '記録しました。解法は浮かんでいたので、解説と自分の答案のどこで分かれたか（式の立て方・計算・単位）を見直してください。');
     math($('#recallmsg'));
   }));
 }
@@ -2269,14 +2319,15 @@ function renderSummary() {
   const doneN = state.log.filter(l => dayKey(l.t) === today).length, goal = state.practice.size;
   const first = state.log.length === r.length;
   // 完答できなかった問題の主な解法（重複なし・最大2つ）：次に読むべき解法カード
-  const missTech = TECH ? [...new Set(r.filter(x => x.grade < 3).map(x => ((TECH.byProblem.get(x.pid) || []).find(y => y.main) || {}).id).filter(Boolean))].slice(0, 2) : [];
+  const solvedNow = new Set(state.log.slice(-r.length).filter(l => resultOf(l) === 'full').map(l => l.p));
+  const missTech = TECH ? [...new Set(r.filter(x => x.grade < 3 && !solvedNow.has(x.pid)).map(x => ((TECH.byProblem.get(x.pid) || []).find(y => y.main) || {}).id).filter(Boolean))].slice(0, 2) : [];
   view.innerHTML = `
     <div class="fade-in">
       <div class="kicker">おつかれさま</div>
       <h1>${r.length}問 解きました</h1>
       <div class="stat-row">
         <div class="stat"><b>${solo}</b><span>自力で完答</span></div>
-        <div class="stat"><b>${withHint}</b><span>一部・ヒントあり</span></div>
+        <div class="stat"><b>${withHint}</b><span>一部・ヒント・自信なし</span></div>
         <div class="stat"><b>${missed}</b><span>解けず</span></div>
       </div>
       <div class="panel">
@@ -2313,24 +2364,29 @@ function shuffle(a) {
 }
 
 // ---------- グラフ ----------
-const DEFAULT_EXPRS = ['y=x^3-3ax', 'a=1', 'x^2+y^2<=4'];
+// グラフの例。note は、選んだときに出す説明（軸の意味と見どころ）。数値の主張は tests/graph.test.mjs で確かめる
 const PRESETS = [
-  { name: '3次関数と接線', exprs: ['y=x^3-3x', 'y=(3a^2-3)(x-a)+a^3-3a', 'a=1.5'] },
+  { name: 'RC の充電と放電', note: '横軸は時刻、T は時定数 RC、V は電源の電圧。t = T で、充電は V の約 63%、放電は約 37% になります。', exprs: ['(t, V(1-e^(-t/T))) t:0..6', '(t, V e^(-t/T)) t:0..6', 'V=3', 'T=1'] },
+  { name: '減衰振動', note: '横軸は時刻、a は減衰の速さ。振動の幅は、2本の指数関数の間に収まります。', exprs: ['(t, 3e^(-at)cos(5t)) t:0..6', '(t, 3e^(-at)) t:0..6', '(t, -3e^(-at)) t:0..6', 'a=0.5'] },
+  { name: '三相交流', note: '横軸は位相 ωt。120° ずつずれた3つの正弦波は、どの時刻でも足すと 0 です。', exprs: ['y=2sin(t)', 'y=2sin(t-2π/3)', 'y=2sin(t+2π/3)'] },
+  { name: '共振曲線', note: '横軸は f/f₀、縦軸は電流（共振のときを 4 とする）。Q を大きくすると、山が鋭くなります。', exprs: ['(t, 4/sqrt(1+Q^2(t-1/t)^2)) t:0.05..6', 'Q=5'] },
+  { name: 'ダイオードと負荷線', note: '横軸はダイオードの電圧、縦軸は電流（目盛りは見やすく変えてあります）。交点が動作点。V は電源の電圧、R は抵抗です。', exprs: ['y=0.01(e^(5x)-1)', 'y=(V-x)/R', 'V=3', 'R=1'] },
+  { name: '方形波のフーリエ級数', note: '1次・3次・5次の和。項を足すほど、±1 の方形波に近づきます。', exprs: ['y=(4/π)(sin(t)+sin(3t)/3+sin(5t)/5)', 'y=(4/π)sin(t)'] },
+  { name: '振幅変調（AM）', note: 'm は変調度。包絡線が信号の形になり、m が 1 を超えると包絡線が 0 を横切って、形がくずれます。', exprs: ['y=2(1+m cos(t))cos(15t)', 'y=2(1+m cos(t))', 'm=0.5'] },
+  { name: 'リサジュー図形', note: 'オシロスコープの X-Y 表示。周波数の比は、横 3：縦 2。a は位相のずれです。', exprs: ['(3sin(3t), 3sin(2t+a)) t:0..2pi', 'a=0'] },
+  { name: 'アンテナの指向性', note: '電界の強さを、方向ごとの長さで表した図（アンテナは横軸の向き）。微小ダイポールと半波長ダイポール。半波長の方が、少し鋭くなります。', exprs: ['r=3|sin(θ)|', 'r=3|cos(π/2*cos(θ))/sin(θ)|'] },
   { name: '円と領域', exprs: ['x^2+y^2=4', 'y>=x^2-2'] },
-  { name: '媒介変数', exprs: ['(cos(3t), sin(2t))'] },
-  { name: '極座標', exprs: ['r=1+cos(θ)'] },
-  { name: '定数分離', exprs: ['y=e^x/x', 'y=k', 'k=3'] },
-  { name: 'はさみうち', exprs: ['y=sin(x)/x', 'y=1/x', 'y=-1/x'] },
 ];
+const DEFAULT_EXPRS = PRESETS[0].exprs;
 
 const PRESETS3 = [
-  { name: '鞍点', exprs: ['z=x^2-y^2'] },
+  { name: '電気双極子の電位', note: '高さが電位。右に正、左に負の点電荷があります（電荷の位置で無限に大きくならないよう、丸めてあります）。', exprs: ['z=1/sqrt((x-1)^2+y^2+0.1)-1/sqrt((x+1)^2+y^2+0.1)'] },
   { name: '球と平面', exprs: ['x^2+y^2+z^2=4', 'x+y+z=k', 'k=1'] },
-  { name: '楕円面', exprs: ['x^2/4+y^2+z^2/2=1'] },
-  { name: 'らせん', exprs: ['(cos(t), sin(t), t/4) t:-10..10'] },
+  { name: '平面波の電界と磁界', note: 'x の向きに進む平面波の、ある時刻の電界（y の向き）と磁界（z の向き）。真空中では同じ位相です。大きさはそれぞれの単位で描いています。', exprs: ['(t, 2sin(2t), 0) t:-5..5', '(t, 0, 2sin(2t)) t:-5..5'] },
+  { name: '円偏波', note: 'ある時刻の電界ベクトルの先端を、進む向き（x）に沿って結んだ線。大きさは一定で、向きだけが回ります。', exprs: ['(t, 2cos(2t), 2sin(2t)) t:-5..5'] },
+  { name: '進行波', note: 'x が位置、y が時刻、高さが電圧。波の山は、時刻とともに x の正の向きへ動きます。', exprs: ['z=cos(2x-2y)'] },
+  { name: '定在波', note: 'x が位置、y が時刻、高さが電圧。振れない位置（節）が、半波長ごとに並びます。', exprs: ['z=2cos(2x)cos(2y)'] },
   { name: '円柱と平面', exprs: ['(cos(u), sin(u), v) u:0..2pi v:-3..3', 'z=y+a', 'a=0'] },
-  { name: '回転体', exprs: ['(v, sin(v)cos(u), sin(v)sin(u)) u:0..2pi v:0..pi'] },
-  { name: '曲面と接平面', exprs: ['z=x^2+y^2', 'z=2a(x-a)+a^2', 'a=1'] },
   // 空間ベクトル（p が動く点の位置ベクトル。plane.js の vector3 が読む）
   { name: 'ベクトル：直線と平面', exprs: ['A=(1,0,2)', 'a=(1,2,2)', 'p=A+ta', 'n=(2,-1,1)', 'n·(p-A)=0'] },
   { name: 'ベクトル：三角形', exprs: ['A=(2,0,0)', 'B=(0,2,0)', 'C=(0,0,2)', 'p=A+s(B-A)+t(C-A), s>=0, t>=0, s+t<=1', 'p=A+t(B-A), 0<=t<=1'] },
@@ -2340,13 +2396,14 @@ const PRESETS3 = [
 
 // 複素数平面・ベクトルの例（plane.js が解析する）
 const PRESETS_C = [
-  { name: '円・アポロニウス', exprs: ['|z-1|=2', '|z+1|=2|z-1|', 'α=1+i', '|z-α|=k', 'k=1'] },
-  { name: '垂直二等分線', exprs: ['α=2+i', 'β=-1+2i', '|z-α|=|z-β|'] },
-  { name: '偏角', exprs: ['arg(z)=π/4', 'arg((z-1)/(z+1))=π/2'] },
-  { name: '1の3乗根', exprs: ['z^3=1', '|z|=1'] },
-  { name: '領域', exprs: ['1<=|z|<=2, Re(z)>=0'] },
-  { name: '回転', exprs: ['α=2+i', 'β=α(cos(θ)+i sin(θ))', 'θ=1', '|z|=|α|'] },
-  { name: '曲線 z(t)', exprs: ['z=e^(it)+e^(3it)/3 t:0..2π'] },
+  { name: 'RC 並列のインピーダンス', note: '横軸が抵抗分、縦軸がリアクタンス。4 Ω の抵抗とコンデンサの並列で、周波数を上げると、4 から 0 へ下半分の半円をたどります。', exprs: ['z=4/(1+it) t:0..50'] },
+  { name: 'RLC 直列のインピーダンス', note: '周波数を上げると、抵抗分 1 Ω のまま下（容量性）から上（誘導性）へ動き、実軸を横切るところが共振です。', exprs: ['z=1+i(t-4/t) t:0.5..8'] },
+  { name: 'フェーザの和', note: '抵抗の電圧 α と、コイルの電圧 β の和。大きさは 3 + 2 ではなく √13 です。', exprs: ['α=3+0i', 'β=2i', 'α+β'] },
+  { name: '三相の単位ベクトル', note: 'z³ = 1 の3つの解 1, a, a²。120° ずつ離れていて、足すと 0 です。', exprs: ['z^3=1', '|z|=1'] },
+  { name: 'ナイキスト線図', note: '一巡伝達関数 k/(1+s)³ の軌跡と、点 −1。k が 8 のときに −1 を通り、8 を超えると閉ループは不安定です。', exprs: ['z=k/(1+it)^3 t:-50..50', 'k=6', 'α=-1+0i'] },
+  { name: '2次の系の極', note: 'z² + 2az + 4 = 0 の解。0 < a < 2 では |z| = 2 の円の左半分にあって振動しながら減衰し、2 を超えると実軸に分かれます。', exprs: ['z^2+2az+4=0', 'a=0.5', '|z|=2'] },
+  { name: 'スミスチャート', note: '反射係数の平面。正規化した抵抗が r の円と、正規化したリアクタンスが k の円。交点が、負荷 r + ik の反射係数です（円 |z| = 1 の内側だけを使います）。', exprs: ['|z|=1', '|z-r/(1+r)|=1/(1+r)', 'r=1', '|z-1-i/k|=1/|k|', 'k=1'] },
+  { name: '安定な極の範囲', note: '左半面は連続時間（s 平面）、円の内側は離散時間（z 平面）の、安定な極の範囲です。', exprs: ['|z|<1', 'Re(z)<0'] },
 ];
 const PRESETS_V = [
   { name: '直線と線分', exprs: ['A=(1,3)', 'B=(4,1)', 'p=A+t(B-A)', 'p=A+t(B-A), 0<=t<=1'] },
@@ -2364,7 +2421,7 @@ const GSYNTAX = {
   '2d': `<code>y=x^2-2x</code> 関数　<code>x^2+y^2=4</code> 陰関数　<code>y&gt;=x^2</code> 領域<br>
         <code>x^2&lt;=y&lt;=x+2</code> 連立不等式　<code>(cos t, sin t)</code> 媒介変数　<code>r=1+cos θ</code> 極座標<br>
         <code>(1,2)</code> 点　<code>a=2</code> などの文字はスライダーになります。<code>(t, t^2) t:-1..2</code> で t の範囲。<br>
-        関数：sin cos tan log（自然対数）exp sqrt abs、定数 pi e。グラフをタップすると座標を表示。<br>
+        横軸は t や θ でもよい（<code>v(t)=e^(-t)</code>）。関数：sin cos tan log（自然対数）log10 log2 exp sqrt abs、定数 pi e。グラフをタップすると座標を表示。<br>
         <b>ベクトル</b>（p が動く点の位置ベクトル）：小文字 <code>a=(2,1)</code> は矢印、大文字 <code>A=(1,3)</code> は点。<br>
         <code>p=A+t(B-A)</code> 直線　<code>…, 0&lt;=t&lt;=1</code> 線分　<code>|p-A|=2</code> 円　<code>(p-A)·(p-B)=0</code> AB が直径の円<br>
         <code>p=sa+tb, s&gt;=0, t&gt;=0, s+t&lt;=1</code> 領域　<code>n·(p-A)=0</code> 法線ベクトルと直線　<code>a·b</code> 内積の値`,
@@ -2401,7 +2458,7 @@ function graphWorkspace(root, { compact = false, figure = null } = {}) {
   const is3 = mode === '3d';
   const key = figure ? null : GKEYS[mode];
   const presets = { '2d': [...PRESETS, ...PRESETS_V.map(p => ({ ...p, name: `ベクトル：${p.name}` }))], complex: PRESETS_C, '3d': PRESETS3 }[mode];
-  const defaults = is3 ? PRESETS3[1].exprs : mode === 'complex' ? PRESETS_C[0].exprs.slice(0, 2) : DEFAULT_EXPRS;
+  const defaults = is3 ? PRESETS3[0].exprs : mode === 'complex' ? PRESETS_C[0].exprs : DEFAULT_EXPRS;
   const exprs = figure ? figure.e.map(src => ({ src })) : state[key] && state[key].length ? state[key] : defaults.map(src => ({ src }));
   const modeName = (GMODES.find(([m]) => m === mode) || [, ''])[1];
   root.innerHTML = `
@@ -2418,6 +2475,7 @@ function graphWorkspace(root, { compact = false, figure = null } = {}) {
       ${compact ? '<details class="gmore"><summary>例と書き方</summary>' : ''}
       <h2>例</h2>
       <div class="presets gpre">${presets.map((p, i) => `<button data-i="${i}">${esc(p.name)}</button>`).join('')}</div>
+      <p class="muted fig-note gnote" aria-live="polite" hidden></p>
       <h2>書き方</h2>
       <div class="panel syntax">${GSYNTAX[mode]}</div>
       ${compact ? '</details>' : ''}`;
@@ -2487,7 +2545,7 @@ function graphWorkspace(root, { compact = false, figure = null } = {}) {
   });
   $('.gpre', root).addEventListener('click', (ev) => {
     const b = ev.target.closest('button'); if (!b) return;
-    list = presets[+b.dataset.i].exprs.map(src => ({ src }));
+    const pre = presets[+b.dataset.i], nt = $('.gnote', root); list = pre.exprs.map(src => ({ src })); nt.hidden = !pre.note; nt.textContent = pre.note ? `${pre.name}：${pre.note}` : '';
     g.params = {};
     renderList(); apply(); g.resetView();
   });
@@ -2520,10 +2578,8 @@ function gmodeSwitch(mode) {
 }
 
 // ---------- 実験室：#lab（アナログ）・#lab=logic・#lab=semi[:タブ]・#lab=x:<実験ID>・#lab=c:<回路>
-const LABKEY = { a: 'faradaya.lab.analog.v1', d: 'faradaya.lab.digital.v1' };   // 描いた回路（この端末の中だけ。同期しない）
-const SAVES = 'faradaya.lab.saves.v1';
-const readLS = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
-const writeLS = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } };
+const saves = createSaves({ getItem: (k) => localStorage.getItem(k), setItem: (k, v) => localStorage.setItem(k, v) });   // 描いた回路（js/lab/saves.js）
+const FULL_MSG = `保存した回路が${SAVE_MAX}件あります。「例・保存した回路」から使わないものを消してください`;
 const labNav = (on) => `<nav class="segment lab-nav" aria-label="実験室">${[['a', '#lab', '回路'], ['d', '#lab=logic', '論理回路'], ['semi', '#lab=semi', '半導体'], ['graph', '#graph', 'グラフ']].map(([k, h, n]) => `<a href="${h}" class="${k === on ? 'on' : ''}" ${k === on ? 'aria-current="page"' : ''}>${n}</a>`).join('')}</nav>`;
 let labDone = null;   // 予想の答え合わせをした実験
 function renderLab(arg) {
@@ -2534,23 +2590,45 @@ function renderLab(arg) {
   }
   const ex = arg.startsWith('x:') ? libById.get(arg.slice(2)) : null, shared = arg.startsWith('c:') ? decodeDoc(arg.slice(2)) : null;
   if (arg.startsWith('c:') && !shared) toast('リンクの回路を読めませんでした');
-  const kind = ex ? ex.kind : shared ? shared.kind : arg === 'logic' ? 'd' : 'a', mine = readLS(LABKEY[kind], null);
+  const kind = ex ? ex.kind : shared ? shared.kind : arg === 'logic' ? 'd' : 'a', mine = saves.mine(kind);
   const first = LIB.find(x => x.kind === kind);
-  const start = ex ? { doc: docFrom(ex.src), set: ex.set } : shared ? { doc: shared.doc, set: {} } : mine && mine.c && mine.c.length ? { doc: mine, set: mine.set || {} } : { doc: docFrom(first.src), set: first.set };
+  const start = ex ? { doc: docFrom(ex.src), set: ex.set } : shared ? { doc: shared.doc, set: shared.set } : mine ? { doc: mine, set: cleanSet(mine.set) } : { doc: docFrom(first.src), set: first.set };
   const groups = [...new Set(LIB.filter(x => x.kind === kind).map(x => x.group))];
   view.innerHTML = `<div class="lab-page fade-in">${labNav(kind)}
     <div class="lab-head"><div><h1>${ex ? esc(ex.title) : kind === 'd' ? '論理回路の実験室' : '回路の実験室'}</h1>${ex ? `<p class="sub">${esc(ex.note)}</p>` : '<p class="sub">回路を描くと、そのまま動きます。例から始めて、値やつなぎ方を変えてみましょう。</p>'}</div>
       <div class="btn-row"><button class="btn small" id="labopen">例・保存した回路</button><button class="btn small" id="labsave">名前を付けて保存</button>${ex ? '' : '<button class="btn small" id="labnew">新しく描く</button>'}</div></div>
     ${ex && ex.q ? `<section class="predict panel" id="predict"></section>` : ''}
     <div id="lab"></div></div>`;
-  let lab = null;
+  let lab = null, own = !shared, warned = false;   // own：画面の回路が、保存してある描きかけそのもの
+  const kept = (r) => { if (r.kept) toast(`前の描きかけを「${r.kept}」として残しました`); };
+  // 編集のたびの自動保存。リンクの回路を初めて変えたときは、前の描きかけを残してから切り替える（残せなければ保存しない）
+  const auto = (k, d, viewOnly) => {
+    if (viewOnly && (!own || !saves.mine(k))) return;   // 見ているだけの回路では、測定の設定を変えても描きかけを置き換えない
+    if (!own) {
+      const r = saves.keepMine(k, d);
+      if (!r.ok) { if (!warned) toast(`前の描きかけを守るため、この回路は自動保存していません。${r.reason === 'full' ? FULL_MSG : '保存領域がいっぱいです'}`); warned = true; return; }
+      own = true; kept(r);
+    }
+    saves.setMine(k, d);
+  };
   const mount = (doc, set) => { if (lab) { lab.destroy(); activeGraphs = activeGraphs.filter(x => x !== lab); } $('#lab').innerHTML = ''; $('#lab').className = '';
-    lab = createLab($('#lab'), { kind, doc, set, toast, math, share: (f) => copyLink(shareURL(f)), save: ex ? null : (k, d) => writeLS(LABKEY[k], d), paused: !!(ex && ex.q && labDone !== ex.id) }); activeGraphs.push(lab); };
+    lab = createLab($('#lab'), { kind, doc, set, toast, math, share: (f) => copyLink(shareURL(f)), save: ex ? null : auto, paused: !!(ex && ex.q && labDone !== ex.id) }); activeGraphs.push(lab); };
   mount(start.doc, start.set);
   if (ex && ex.q) drawPredict(ex, () => { const b = $('.run', $('#lab')); if (b && !b.classList.contains('on')) b.click(); });
-  $('#labnew')?.addEventListener('click', () => { lab.ed.load(emptyDoc(), { keep: true }); toast('白紙にしました（「元に戻す」で戻せます）'); });
-  $('#labsave').addEventListener('click', () => { const name = (prompt('保存する名前', ex ? ex.title : '') || '').trim().slice(0, 40); if (!name) return; const all = readLS(SAVES, []).filter(x => !(x.name === name && x.kind === kind)); all.unshift({ name, kind, doc: lab.ed.doc, t: Date.now() }); toast(writeLS(SAVES, all.slice(0, 50)) ? '保存しました（この端末の中だけ）' : '保存できませんでした'); });
-  $('#labopen').addEventListener('click', () => openLabList(kind, groups, (d) => { if (ex) { writeLS(LABKEY[kind], d); location.hash = kind === 'd' ? '#lab=logic' : '#lab'; } else { mount(d, {}); writeLS(LABKEY[kind], lab.ed.doc); } }));
+  $('#labnew')?.addEventListener('click', () => { toast('白紙にしました（「元に戻す」で戻せます）'); lab.ed.load(emptyDoc(), { keep: true }); });
+  $('#labsave').addEventListener('click', () => {
+    const name = (prompt('保存する名前', ex ? ex.title : '') || '').trim().slice(0, 40);
+    if (!name || (saves.has(kind, name) && !confirm(`「${name}」は保存してあります。今の回路で置き換えますか？`))) return;
+    const r = saves.add(name, kind, { ...lab.ed.doc, set: lab.view() });
+    toast(r.ok ? '保存しました（この端末の中だけ）' : r.reason === 'full' ? FULL_MSG : '保存できませんでした');
+  });
+  $('#labopen').addEventListener('click', () => openLabList(kind, groups, (d) => {
+    const r = saves.keepMine(kind, d);
+    if (!r.ok && !confirm('前の描きかけを残す場所がありません。上書きして開きますか？')) return;
+    saves.setMine(kind, d); own = true;
+    if (ex) location.hash = kind === 'd' ? '#lab=logic' : '#lab'; else mount(d, cleanSet(d.set));
+    kept(r);
+  }));
 }
 // 予想 → 実験：先に答えを選ぶと動き出す
 function drawPredict(ex, run) {
@@ -2562,14 +2640,14 @@ function drawPredict(ex, run) {
   draw();
 }
 function openLabList(kind, groups, load) {
-  const opener = document.activeElement, el = document.createElement('div'), saves = readLS(SAVES, []).filter(x => x.kind === kind); el.className = 'c-sheet';
+  const opener = document.activeElement, el = document.createElement('div'), mySaves = saves.list(kind); el.className = 'c-sheet';
   el.innerHTML = `<div class="c-sheet__box lab-list" role="dialog" aria-modal="true" aria-labelledby="lablist-t"><div class="sheet-head"><b id="lablist-t">例・保存した回路</b><button class="c-btn c-btn--ghost" id="labx">閉じる</button></div><div class="sheet-body">
-    ${saves.length ? `<h3>保存した回路</h3><div class="lab-cards">${saves.map((s, i) => `<div class="lab-card"><button data-s="${i}"><span class="lc-fig">${staticSVG(cleanDoc(s.doc))}</span><b>${esc(s.name)}</b></button><button class="linkbtn" data-del="${i}">消す</button></div>`).join('')}</div>` : ''}
+    ${mySaves.length ? `<h3>保存した回路</h3>${mySaves.some(x => x.auto) ? `<p class="muted small">「描きかけ」は、別の回路を開いたときに自動で残したものです（新しい${AUTO_MAX}件まで）。</p>` : ''}<div class="lab-cards">${mySaves.map((s, i) => `<div class="lab-card"><button data-s="${i}"><span class="lc-fig">${staticSVG(cleanDoc(s.doc))}</span><b>${esc(s.name)}</b></button><button class="linkbtn" data-del="${i}">消す</button></div>`).join('')}</div>` : ''}
     ${groups.map(g => `<h3>${esc(g)}</h3><div class="lab-cards">${LIB.filter(x => x.kind === kind && x.group === g).map(x => `<a class="lab-card" href="#lab=x:${x.id}"><span class="lc-fig">${staticSVG(docFrom(x.src))}</span><b>${esc(x.title)}</b></a>`).join('')}</div>`).join('')}</div></div>`;
   document.body.appendChild(el); document.body.classList.add('sheet-open');
   const close = () => { el.remove(); document.body.classList.remove('sheet-open'); document.removeEventListener('keydown', onKey); window.removeEventListener('hashchange', close); if (opener && document.contains(opener)) opener.focus(); }, onKey = (e) => { if (e.key === 'Escape') close(); };
   document.addEventListener('keydown', onKey); window.addEventListener('hashchange', close);
-  el.addEventListener('click', (e) => { if (e.target === el || e.target.closest('#labx')) return close(); const s = e.target.closest('[data-s]'), d = e.target.closest('[data-del]'); if (s) { const x = saves[+s.dataset.s]; close(); load(x.doc); } if (d && confirm(`「${saves[+d.dataset.del].name}」を消しますか？`)) { const x = saves[+d.dataset.del]; writeLS(SAVES, readLS(SAVES, []).filter(y => !(y.name === x.name && y.kind === x.kind))); close(); openLabList(kind, groups, load); } if (e.target.closest('a.lab-card')) close(); });
+  el.addEventListener('click', (e) => { if (e.target === el || e.target.closest('#labx')) return close(); const s = e.target.closest('[data-s]'), d = e.target.closest('[data-del]'); if (s) { const x = mySaves[+s.dataset.s]; close(); load(x.doc); } if (d && confirm(`「${mySaves[+d.dataset.del].name}」を消しますか？`)) { saves.remove(kind, mySaves[+d.dataset.del].name); close(); openLabList(kind, groups, load); } if (e.target.closest('a.lab-card')) close(); });
   $('#labx', el).focus();
 }
 // ---------- 問題の回路図と、解いたあとに動かす入口
@@ -2656,7 +2734,7 @@ function fieldStats(keys) {
 }
 
 // 得意度：各問題の最新の結果（完答 1・一部やヒント 0.5・解けず 0）を難易度で重みづけした平均。
-// 少ない回数で極端にならないよう 0.5 に2問分寄せる。5問未満は「データ不足」、10問未満は「暫定」。
+// 少ない回数で極端にならないよう 0.5 に2問分寄せる。5問未満は「データ不足」、8問未満は「暫定」（どの分野も8問以上あるので、解き進めれば外れる。8問に満たない分野は全問で外す）。
 function strength(keys) {
   const set = new Set(keys);
   const last = new Map();
@@ -2668,9 +2746,9 @@ function strength(keys) {
     sw += w; ss += w * sc;
   }
   const n = last.size;
-  return { n, score: n >= MIN_JUDGE ? (ss + 1) / (sw + 2) : null };
+  return { n, score: n >= MIN_JUDGE ? (ss + 1) / (sw + 2) : null, tent: n < Math.min(SURE_JUDGE, ENTRIES.filter(e => set.has(e.f)).length) };
 }
-const MIN_JUDGE = 5;
+const MIN_JUDGE = 5, SURE_JUDGE = 8;
 // いちばん苦手な分野（得意度 0.5 未満で、5問以上の結果があるもの）
 function weakestField() {
   let w = null;
@@ -2714,24 +2792,24 @@ function strengthHTML(withHead = true) {
   return `
     ${withHead ? '<h2>得意・苦手</h2>' : '<h3>得意・苦手</h3>'}
     <div class="panel strength">
-      ${judged.length ? '' : `<p class="muted" style="margin:0 0 8px">1つの分野で${MIN_JUDGE}問以上解くと、その分野の得意・苦手が出ます（10問までは暫定）。</p>`}
+      ${judged.length ? '' : `<p class="muted" style="margin:0 0 8px">1つの分野で${MIN_JUDGE}問以上解くと、その分野の得意・苦手が出ます（${SURE_JUDGE}問未満は暫定）。</p>`}
       ${radar}
       <div class="sw-cols">
-        <div><b class="sw-good">得意</b>${good.length ? good.map(x => `<span>${name(x)} <em>${Math.round(x.score * 100)}</em>${x.n < 10 ? '<small>暫定</small>' : ''}</span>`).join('') : '<span class="muted">まだありません</span>'}</div>
-        <div><b class="sw-weak">苦手</b>${weak.length ? weak.map(x => `<span>${name(x)} <em>${Math.round(x.score * 100)}</em>${x.n < 10 ? '<small>暫定</small>' : ''}</span>`).join('') : '<span class="muted">まだありません</span>'}</div>
+        <div><b class="sw-good">得意</b>${good.length ? good.map(x => `<span>${name(x)} <em>${Math.round(x.score * 100)}</em>${x.tent ? '<small>暫定</small>' : ''}</span>`).join('') : '<span class="muted">まだありません</span>'}</div>
+        <div><b class="sw-weak">苦手</b>${weak.length ? weak.map(x => `<span>${name(x)} <em>${Math.round(x.score * 100)}</em>${x.tent ? '<small>暫定</small>' : ''}</span>`).join('') : '<span class="muted">まだありません</span>'}</div>
       </div>
       <div class="tiles">${subs.map(s => `<div class="tile-row"><span class="tile-sub">${esc(SUBJ_SHORT[s.name] || s.name)}</span><div class="tile-grid">${s.fields.map(f => {
         const x = fs.find(y => y.f.key === f.key);
-        return `<button class="tile" data-f="${esc(f.key)}" style="${strengthStyle(x.score)}"><span>${esc(f.name)}</span><b>${x.score == null ? (x.n ? `${x.n}問` : '—') : Math.round(x.score * 100) + (x.n < 10 ? '?' : '')}</b></button>`;
+        return `<button class="tile" data-f="${esc(f.key)}" style="${strengthStyle(x.score)}"><span>${esc(f.name)}</span><b>${x.score == null ? (x.n ? `${x.n}問` : '—') : Math.round(x.score * 100) + (x.tent ? '?' : '')}</b></button>`;
       }).join('')}</div></div>`).join('')}</div>
-      <p class="muted legend"><i class="lg-weak"></i>苦手<i class="lg-mid"></i>ふつう<i class="lg-good"></i>得意　数字は得意度（0〜100）。最後に解いた結果を難しい問題ほど重く数えます。「?」は10問未満の暫定値。タップでその分野を演習。</p>
+      <p class="muted legend"><i class="lg-weak"></i>苦手<i class="lg-mid"></i>ふつう<i class="lg-good"></i>得意　数字は得意度（0〜100）。最後に解いた結果を難しい問題ほど重く数えます。「?」は${SURE_JUDGE}問未満の暫定値。タップでその分野を演習。</p>
       ${trendHTML()}
     </div>`;
 }
 // 最近の伸び：直近14日とそれ以前の完答率。どちらも10回以上あるときだけ比べる
 function trendHTML(now = Date.now()) {
   const cut = now - 14 * 86400000;
-  const rate = (ls) => ls.filter(l => l.g >= 3).length / ls.length;
+  const rate = (ls) => ls.filter(l => resultOf(l) === 'full').length / ls.length;
   const recent = cur().log.filter(l => l.t >= cut), before = cur().log.filter(l => l.t < cut);
   if (recent.length < 10 || before.length < 10) return `<p class="muted trend">最近の伸びは、直近2週間とそれ以前にそれぞれ10回以上の解答がたまると表示します。</p>`;
   const a = rate(recent), b = rate(before), d = Math.round((a - b) * 100);
@@ -2818,7 +2896,7 @@ function judgeFoldHTML() {
   const over = high.filter(l => !l.ok).length, under = low.filter(l => l.ok).length;
   const solo = state.log.filter(l => l.g >= 3).length;
   return `<details class="fold judge-fold"><summary><span>得意・苦手と、自信と結果のズレ</span><span class="fold-sub">${judged ? '開く' : `判定はあと${Math.max(1, MIN_JUDGE - (top ? top.n : 0))}問から`}</span></summary>
-    ${judged ? strengthHTML(false) : `<p class="rec-note">1つの分野で${MIN_JUDGE}問以上解くと、その分野の得意・苦手を判定します（10問までは暫定）。いちばん多く解いた分野（${top && top.n ? `${esc(top.f.name)}・${top.n}問` : 'まだありません'}）は、あと${Math.max(1, MIN_JUDGE - (top ? top.n : 0))}問です。</p>`}
+    ${judged ? strengthHTML(false) : `<p class="rec-note">1つの分野で${MIN_JUDGE}問以上解くと、その分野の得意・苦手を判定します（${SURE_JUDGE}問未満は暫定）。いちばん多く解いた分野（${top && top.n ? `${esc(top.f.name)}・${top.n}問` : 'まだありません'}）は、あと${Math.max(1, MIN_JUDGE - (top ? top.n : 0))}問です。</p>`}
     <h3>自信と結果のズレ</h3>
     <div class="calib">
       <div class="stat"><b>${pctOf(over, high.length)}</b><span>「確実」で完答できず（過信）</span></div>
@@ -2972,11 +3050,11 @@ function idContext() {
   return { problemIds: new Set(ENTRIES.map(e => e.id)), cardIds: new Set(CARDS.map(c => c.id)), drillIds: new Set(M_DRILL.TEMPLATES.map(t => t.id)) };
 }
 function backupFile() {
-  download(`faradaya-${dayKey()}.json`, JSON.stringify(makeBackup(state, VERSION), null, 1), 'application/json');
+  download(`faradaya-${dayKey()}.json`, JSON.stringify({ ...makeBackup(state, VERSION), circuits: saves.dump() || undefined }, null, 1), 'application/json');
 }
 const REASON_LABEL = (r) => esc(r || '');
 // 読み込み・控えへの復帰の共通部分：今の記録の控えを残す → 新しい記録を保存 → 点検。失敗したら元のまま
-async function applyRestore(incoming, mode, reason) {
+async function applyRestore(incoming, mode, reason, circuits = null) {
   const before = counts(state);
   const next = restoreState(state, incoming, mode);
   const rep = audit(next, idContext());
@@ -2986,9 +3064,9 @@ async function applyRestore(incoming, mode, reason) {
   if (!r.snapshotted) backupFile();   // 端末に控えを残せなかったときは、置き換える前の記録をファイルで残す（この時点では保存前の state）
   state = r.state; lwwSig = null; session = null;
   const after = counts(state);
-  const warn = rep.warnings.reduce((a, w) => a + w.count, 0);
+  const warn = rep.warnings.reduce((a, w) => a + w.count, 0), cir = saves.merge(circuits);   // 回路は足すだけ（今あるものは残す）
   await choose({ title: '読み込みました',
-    body: `解答の記録 ${before.log} → ${after.log}件、復習状態 ${before.pstat} → ${after.pstat}問、ブックマーク ${before.bookmarks} → ${after.bookmarks}件。${warn ? `注意 ${warn}件（今のデータに無い問題IDの記録など。記録は残してあります）。` : '点検で問題はありませんでした。'}${r.snapshotted ? '読み込む前の記録は、設定の「自動の控え」から戻せます。' : '読み込む前の記録はファイルに書き出しました。'}`,
+    body: `${cir.added ? `回路 ${cir.added}件を足しました。` : ''}${cir.left ? `回路 ${cir.left}件は入りきりませんでした（保存は${SAVE_MAX}件まで。ファイルには残っています）。` : ''}解答の記録 ${before.log} → ${after.log}件、復習状態 ${before.pstat} → ${after.pstat}問、ブックマーク ${before.bookmarks} → ${after.bookmarks}件。${warn ? `注意 ${warn}件（今のデータに無い問題IDの記録など。記録は残してあります）。` : '点検で問題はありませんでした。'}${r.snapshotted ? '読み込む前の記録は、設定の「自動の控え」から戻せます。' : '読み込む前の記録はファイルに書き出しました。'}`,
     options: [{ key: 'ok', label: 'OK', cls: 'primary' }] });
   route();
   if (sync && sync.loggedIn()) sync.syncNow();
@@ -3048,7 +3126,7 @@ function renderSettings() {
       </div>
       <h2>学習記録のバックアップ</h2>
       <div class="panel">
-        <p class="muted" style="margin:0 0 10px">${sync && sync.loggedIn() ? '学習記録はこの端末とアカウント（サーバー）に保存されています。手元にも残したいときは書き出してください。' : '学習記録はこの端末のブラウザ内だけに保存されます。機種変更の前に書き出してください。Safari で使っていて7日以上開かないと、記録が消えることがあります（ホーム画面に追加すると消えにくくなります）。'}</p>
+        <p class="muted" style="margin:0 0 10px">${sync && sync.loggedIn() ? '学習記録はこの端末とアカウント（サーバー）に保存されています。手元にも残したいときは書き出してください。' : '学習記録はこの端末のブラウザ内だけに保存されます。機種変更の前に書き出してください。Safari で使っていて7日以上開かないと、記録が消えることがあります（ホーム画面に追加すると消えにくくなります）。'}描いた回路はアカウントに関係なくこの端末だけにあり、書き出すファイルに入ります。</p>
         <div class="btn-row" style="margin-top:0">
           <button class="btn" id="exp">書き出す</button>
           <label class="btn" for="imp">読み込む</label>
@@ -3091,18 +3169,18 @@ function renderSettings() {
   $('#exp').addEventListener('click', backupFile);
   $('#imp').addEventListener('change', async (e) => {
     const f = e.target.files[0]; e.target.value = ''; if (!f) return;
-    let data;
+    let data, circuits = null;
     try {
       if (f.size > 50e6) throw new Error('大きすぎるファイルです');
       let obj;
       try { obj = JSON.parse(await f.text()); } catch { throw new Error('ファイルが壊れていて読めません（JSON ではありません）'); }
-      data = readBackup(obj, idContext());
+      data = readBackup(obj, idContext()); circuits = obj.circuits;
     } catch (err) { toast(err && err.message ? err.message : '読み込めないファイルです'); return; }
     const k = hasRecords(state) ? await choose({ title: 'バックアップを読み込む',
       body: `ファイルには解答の記録が ${data.state.log.length}件あります${data.meta.createdAt ? `（${new Date(data.meta.createdAt).toLocaleString('ja-JP')} に書き出し）` : ''}。今の記録（${state.log.length}件）をどうしますか？`,
       options: [{ key: 'merge', label: '今の記録と合わせる', cls: 'primary' }, { key: 'replace', label: '今の記録を、ファイルの記録に置き換える' }] }) : 'replace';
     if (!k) return;
-    await applyRestore(data.state, k, k === 'merge' ? 'バックアップと合わせる前' : 'バックアップで置き換える前');
+    await applyRestore(data.state, k, k === 'merge' ? 'バックアップと合わせる前' : 'バックアップで置き換える前', circuits);
   });
   $$('.snap-back').forEach(b => b.addEventListener('click', async () => {
     const sn = store.snapshots()[+b.dataset.i];
@@ -3165,7 +3243,8 @@ stopPageBounce();
 setSound(state.settings.sound !== false);
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => applyTheme(state.settings.theme || 'auto'));
 mountBird();
-const drillCtx = { state, save, math, tex, esc, toast, play, ICON, birdSay, techName: (id) => { const t = TECH && TECH.byId.get(id); return t ? t.name : null; }, setImmersive: (on) => document.body.classList.toggle('immersive', on), go: (h) => { location.hash = h; } };
+// state は、記録の読み込み・消去・ログアウトで別のオブジェクトに替わる。いつも今の記録を渡す（起動時の state を渡すと、替わったあとの結果が保存されない）
+const drillCtx = { get state() { return state; }, save, math, tex, esc, toast, play, ICON, birdSay, techName: (id) => { const t = TECH && TECH.byId.get(id); return t ? t.name : null; }, setImmersive: (on) => document.body.classList.toggle('immersive', on), go: (h) => { location.hash = h; } };
 route();
 bootWarn();
 loadCatalog().then((meta) => {

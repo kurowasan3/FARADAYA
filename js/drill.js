@@ -5,7 +5,7 @@ import { addDrillLog } from './store.js';
 import { LEVELS } from './catalog.js';
 import { cardFeel, feelText, FEEL_LABELS, FEEL } from './drillfeel.js';
 
-export const FILE_VERSION = '0.1.1';
+export const FILE_VERSION = '0.1.27';
 
 // ---------------------------------------------------------------- 乱数・分数
 // テンプレートの中の乱数は rand を通す。makeFromTemplate が種から作った乱数に差し替えるので、
@@ -54,11 +54,11 @@ const GEN = {
     T('dc.current-div', '11010', 40, { req: ['divider'], short: [], alt: [], ext: [] },
       () => { const a = ri(1, 6), b = ri(1, 6), k = ri(1, 4), i = k * (a + b); return { look: '並列の抵抗の分流', how: '「相手の抵抗」が分子にくる', step: `$${i}\\times\\dfrac{${b}}{${a}+${b}}$`, q: `I=${i}${u('mA')},\\quad R_1=${a}${u('k\\Omega')},\\quad R_2=${b}${u('k\\Omega')}`, ask: '並列に $I$ を流すとき、$R_1$ の電流は何 mA か', ans: `${k * b}`, a: `${k * b}${u('mA')}` }; }),
     T('dc.millman', '21010', 75, { req: ['nodal'], short: [], alt: ['superpos'], ext: [] },
-      () => { const r1 = pick([1, 2]), r2 = pick([1, 2, 4]), r3 = pick([1, 2, 4]), v1 = ri(1, 6) * 2, v2 = ri(1, 6) * 2, f = frac(4 * (v1 / r1 + v2 / r2), 4 * (1 / r1 + 1 / r2 + 1 / r3)); return { look: '節点1つの回路', how: '節点に流れこむ電流の和 = 0（ミルマンの定理）', step: `$v=\\dfrac{${v1}/${r1}+${v2}/${r2}}{1/${r1}+1/${r2}+1/${r3}}$`, q: `V_1=${v1}${u('V')}\\,(${r1}${u('k\\Omega')}),\\;V_2=${v2}${u('V')}\\,(${r2}${u('k\\Omega')}),\\;R=${r3}${u('k\\Omega')}`, ask: '2つの電源をそれぞれの抵抗を通して節点 A につなぎ、A と GND の間に $R$ を入れた。A の電位は何 V か（分数でよい）', ans: fplain(f), a: `${ftex(f)}${u('V')}` }; }),
+      () => { const r1 = pick([1, 2]), r2 = pick([1, 2, 4]), r3 = pick([1, 2, 4]), v1 = ri(1, 6) * 2, v2 = ri(1, 6) * 2, f = frac(4 * (v1 / r1 + v2 / r2), 4 * (1 / r1 + 1 / r2 + 1 / r3)); return { look: '節点1つの回路', how: '節点に流れこむ電流の和 = 0（ミルマンの定理）', step: `$v=\\dfrac{${v1}/${r1}+${v2}/${r2}}{1/${r1}+1/${r2}+1/${r3}}$`, q: `V_1=${v1}${u('V')}\\,(${r1}${u('k\\Omega')}),\\;V_2=${v2}${u('V')}\\,(${r2}${u('k\\Omega')}),\\;R=${r3}${u('k\\Omega')}`, ask: '2つの電源をそれぞれの抵抗を通して節点 A につなぎ、A と GND の間に $R$ を入れた。A の電位は何 V か（割り切れないときは分数で）', ans: fplain(f), a: `${ftex(f)}${u('V')}` }; }),
     T('dc.thevenin', '21010', 80, { req: ['thevenin'], short: ['divider'], alt: [], ext: [] },
-      () => { const [a, b, p] = pick([[3, 6, 2], [4, 12, 3], [6, 3, 2], [12, 6, 4], [6, 12, 4], [10, 10, 5]]), k = ri(1, 3), rl = ri(1, 5), v = 3 * k * (a + b) / gcd(a + b, b), v0 = v * b / (a + b), f = frac(Math.round(v0 * 1000), Math.round(1000 * (p + rl))); return { look: '分圧回路に負荷をつなぐ', how: 'テブナンの等価回路：$V_0=\\dfrac{R_2}{R_1+R_2}V$、$R_0=R_1\\parallel R_2$', step: `$V_0=${num(v0)}${u('V')},\\ R_0=${p}${u('k\\Omega')}$`, q: `V=${v}${u('V')},\\;R_1=${a}${u('k\\Omega')},\\;R_2=${b}${u('k\\Omega')},\\;R_L=${rl}${u('k\\Omega')}`, ask: '$R_1,R_2$ の分圧回路で、$R_2$ に並列に $R_L$ をつないだ。$R_L$ の電流は何 mA か（分数でよい）', ans: fplain(f), a: `${ftex(f)}${u('mA')}` }; }),
+      () => { const [a, b, p] = pick([[3, 6, 2], [4, 12, 3], [6, 3, 2], [12, 6, 4], [6, 12, 4], [10, 10, 5]]), k = ri(1, 3), rl = ri(1, 5), v = 3 * k * (a + b) / gcd(a + b, b), v0 = v * b / (a + b), f = frac(Math.round(v0 * 1000), Math.round(1000 * (p + rl))); return { look: '分圧回路に負荷をつなぐ', how: 'テブナンの等価回路：$V_0=\\dfrac{R_2}{R_1+R_2}V$、$R_0=R_1\\parallel R_2$', step: `$V_0=${num(v0)}${u('V')},\\ R_0=${p}${u('k\\Omega')}$`, q: `V=${v}${u('V')},\\;R_1=${a}${u('k\\Omega')},\\;R_2=${b}${u('k\\Omega')},\\;R_L=${rl}${u('k\\Omega')}`, ask: '$R_1,R_2$ の分圧回路で、$R_2$ に並列に $R_L$ をつないだ。$R_L$ の電流は何 mA か（割り切れないときは分数で）', ans: fplain(f), a: `${ftex(f)}${u('mA')}` }; }),
     T('dc.maxpower', '21100', 60, { req: ['match'], short: [], alt: [], ext: [] },
-      () => { const r = pick([1, 2, 4, 5, 8]), v = ri(2, 10) * 2, f = frac(v * v, 4 * r); return { look: '負荷の最大電力', how: '$R=R_0$ のとき $\\dfrac{V_0^2}{4R_0}$', step: `$\\dfrac{${v}^2}{4\\times${r}}$`, q: `V_0=${v}${u('V')},\\quad R_0=${r}${u('k\\Omega')}`, ask: '負荷で得られる電力の最大値は何 mW か（分数でよい）', ans: fplain(f), a: `${ftex(f)}${u('mW')}` }; }),
+      () => { const r = pick([1, 2, 4, 5, 8]), v = ri(2, 10) * 2, f = frac(v * v, 4 * r); return { look: '負荷の最大電力', how: '$R=R_0$ のとき $\\dfrac{V_0^2}{4R_0}$', step: `$\\dfrac{${v}^2}{4\\times${r}}$`, q: `V_0=${v}${u('V')},\\quad R_0=${r}${u('k\\Omega')}`, ask: '負荷で得られる電力の最大値は何 mW か（割り切れないときは分数で）', ans: fplain(f), a: `${ftex(f)}${u('mW')}` }; }),
   ],
   ac: [
     T('ac.impedance', '10010', 35, { req: ['phasor'], short: [], alt: [], ext: [] },
@@ -68,7 +68,7 @@ const GEN = {
     T('ac.pf', '21010', 65, { req: ['acpower'], short: [], alt: [], ext: [] },
       () => { const [r, x, z] = pick([[3, 4, 5], [4, 3, 5]]), k = ri(1, 9), p = r * k * 100; return { look: '無効電力', how: '皮相電力は $P/\\cos\\varphi$、無効電力は三平方の定理で', step: `皮相電力は $${p}\\div${r / z}=${num(p * z / r)}${u('VA')}$`, q: `P=${p}${u('W')},\\quad\\cos\\varphi=${r / z}`, ask: '無効電力は何 var か', ans: `${x * k * 100}`, a: `${x * k * 100}${u('var')}` }; }),
     T('ac.q', '21010', 70, { req: ['reson'], short: [], alt: [], ext: [] },
-      () => { const [l, c, z] = pick([[1, 1, 1000], [4, 1, 2000], [1, 4, 500], [9, 1, 3000], [4, 4, 1000], [1, 25, 200]]), r = pick([10, 20, 50, 100].filter(r => z % r === 0)); return { look: '直列共振の Q 値', how: '$Q=\\dfrac1R\\sqrt{\\dfrac LC}$', step: `$\\sqrt{\\dfrac{${l}\\times10^{-3}}{${c}\\times10^{-9}}}=${z}${u('\\Omega')}$`, q: `R=${r}${u('\\Omega')},\\;L=${l}${u('mH')},\\;C=${c}${u('nF')}`, ask: '$Q$ 値を求めよ', ans: `${z / r}`, a: `${z / r}` }; }),
+      () => { const [l, c, z] = pick([[1, 1, 1000], [4, 1, 2000], [1, 4, 500], [9, 1, 3000], [4, 4, 1000], [1, 25, 200]]), r = pick([10, 20, 50, 100].filter(r => z % r === 0)); return { look: '直列共振の Q 値', how: '$Q=\\dfrac1R\\sqrt{\\dfrac LC}$', step: `$\\sqrt{\\dfrac{${l}\\times10^{-3}}{${c}\\times10^{-9}}}=${z}${u('\\Omega')}$`, q: `R=${r}${u('\\Omega')},\\;L=${l}${u('mH')},\\;C=${c}${u('nF')}`, ask: '$R,L,C$ の直列共振回路の $Q$ 値を求めよ', ans: `${z / r}`, a: `${z / r}` }; }),
     T('ac.lpf', '21110', 80, { req: ['bode'], short: ['phasor'], alt: [], ext: [] },
       () => { const [n, d, t] = pick([[3, 4, '4/5'], [4, 3, '3/5'], [5, 12, '12/13'], [12, 5, '5/13'], [8, 15, '15/17']]), f = frac(n, d); return { look: '1次ローパスの振幅比', how: '$\\dfrac1{\\sqrt{1+(\\omega CR)^2}}$', step: `$1+\\left(${ftex(f)}\\right)^2=\\left(\\dfrac{${t.split('/')[1]}}{${d}}\\right)^2$`, q: `\\omega CR=${ftex(f)}`, ask: 'RC ローパスフィルタの、出力と入力の振幅の比（分数）', ans: t, a: t.replace(/(\d+)\/(\d+)/, '\\dfrac{$1}{$2}') }; }),
     T('ac.match', '22120', 110, { req: ['match', 'phasor'], short: [], alt: [], ext: [] },
@@ -76,7 +76,7 @@ const GEN = {
   ],
   tran: [
     T('tran.final', '11110', 50, { req: ['tau', 'cont'], short: [], alt: [], ext: [] },
-      () => { const a = ri(1, 4), b = ri(1, 4), k = ri(1, 4), v = k * (a + b), w = pick([0, 1]); return { look: w ? '十分後のコンデンサの電圧' : '直後のコンデンサの電流', how: w ? '十分後は $C$ を開放とみる' : '直後は空の $C$ を短絡とみる', step: w ? `$R_1,R_2$ の分圧` : `$V$ がすべて $R_1$ にかかる`, q: `V=${v}${u('V')},\\;R_1=${a}${u('k\\Omega')},\\;R_2=${b}${u('k\\Omega')}`, ask: `$V$ から $R_1$ を通して、並列の $R_2$ と空の $C$ につないだ。${w ? '十分後の $C$ の電圧は何 V か' : '直後に $C$ に流れこむ電流は何 mA か（分数でよい）'}`, ans: w ? `${k * b}` : fplain(frac(v, a)), a: w ? `${k * b}${u('V')}` : `${ftex(frac(v, a))}${u('mA')}` }; }),
+      () => { const a = ri(1, 4), b = ri(1, 4), k = ri(1, 4), v = k * (a + b), w = pick([0, 1]); return { look: w ? '十分後のコンデンサの電圧' : '直後のコンデンサの電流', how: w ? '十分後は $C$ を開放とみる' : '直後は空の $C$ を短絡とみる', step: w ? `$R_1,R_2$ の分圧` : `$V$ がすべて $R_1$ にかかる`, q: `V=${v}${u('V')},\\;R_1=${a}${u('k\\Omega')},\\;R_2=${b}${u('k\\Omega')}`, ask: `$V$ から $R_1$ を通して、並列の $R_2$ と空の $C$ につないだ。${w ? '十分後の $C$ の電圧は何 V か' : '直後に $C$ に流れこむ電流は何 mA か（割り切れないときは分数で）'}`, ans: w ? `${k * b}` : fplain(frac(v, a)), a: w ? `${k * b}${u('V')}` : `${ftex(frac(v, a))}${u('mA')}` }; }),
     T('tran.time', '21010', 70, { req: ['tau'], short: [], alt: [], ext: [] },
       () => { const n = ri(2, 5), t = pick([1, 2, 5, 10]); return { look: '目標の電圧に届く時刻', how: '$v=V(1-e^{-t/\\tau})$ を $t$ について解く', step: `$e^{-t/\\tau}=\\dfrac1{${n}}$`, q: `\\tau=${t}${u('ms')},\\quad\\dfrac vV=${ftex(frac(n - 1, n))}`, ask: '空のコンデンサを充電するとき、この電圧になる時刻は何 ms か（log を使って答える）', ans: `${t === 1 ? '' : t} log(${n})`, a: `${t === 1 ? '' : t}\\ln${n}${u('ms')}` }; }),
     T('tran.tau2', '21110', 80, { req: ['tau'], short: ['thevenin'], alt: [], ext: [] },
@@ -90,13 +90,13 @@ const GEN = {
     T('elec.vce', '21010', 55, { req: ['bias'], short: [], alt: [], ext: [] },
       () => { const v = pick([9, 10, 12, 15]), r = pick([1, 2, 3, 4]), i = pick([0.5, 1, 1.5, 2]); return { look: 'コレクタの電位', how: '$V_{CE}=V_{CC}-R_CI_C$', step: `$${v}-${r}\\times${i}$`, q: `V_{CC}=${v}${u('V')},\\;R_C=${r}${u('k\\Omega')},\\;I_C=${i}${u('mA')}`, ask: 'エミッタ接地で、$V_{CE}$ は何 V か', ans: num(v - r * i), a: `${num(v - r * i)}${u('V')}` }; }),
     T('elec.gain', '21010', 60, { req: ['smallsig'], short: [], alt: [], ext: [] },
-      () => { const i = pick([0.5, 1, 2]), r = pick([1.3, 2.6, 3.9, 5.2]); return { look: 'エミッタ接地の利得', how: '$-g_mR_C=-\\dfrac{I_CR_C}{V_T}$', step: `$g_m=\\dfrac{${i}${u('mA')}}{26${u('mV')}}$`, q: `I_C=${i}${u('mA')},\\;R_C=${r}${u('k\\Omega')},\\;V_T=26${u('mV')}`, ask: '電圧利得（符号も含む）を求めよ', ans: num(-i * r * 1000 / 26), a: num(-i * r * 1000 / 26) }; }),
+      () => { const i = pick([0.5, 1, 2]), r = pick([1.3, 2.6, 3.9, 5.2]); return { look: 'エミッタ接地の利得', how: '$-g_mR_C=-\\dfrac{I_CR_C}{V_T}$', step: `$g_m=\\dfrac{${i}${u('mA')}}{26${u('mV')}}$`, q: `I_C=${i}${u('mA')},\\;R_C=${r}${u('k\\Omega')},\\;V_T=26${u('mV')}`, ask: 'エミッタ接地増幅回路（エミッタは交流的に接地、負荷は $R_C$ だけ）の電圧利得（符号も含む）を求めよ', ans: num(-i * r * 1000 / 26), a: num(-i * r * 1000 / 26) }; }),
     T('elec.inv', '10010', 35, { req: ['vshort'], short: [], alt: [], ext: [] },
-      () => { const a = pick([1, 2, 5, 10]), k = ri(2, 12), n = pick([0, 1]); return { look: n ? '非反転増幅' : '反転増幅', how: n ? '利得は $1+\\dfrac{R_2}{R_1}$' : '利得は $-\\dfrac{R_2}{R_1}$', step: `$\\dfrac{R_2}{R_1}=${k}$`, q: `R_1=${a}${u('k\\Omega')},\\quad R_2=${a * k}${u('k\\Omega')}`, ask: `オペアンプの${n ? '非反転' : '反転'}増幅回路の電圧利得（符号も含む）`, ans: `${n ? 1 + k : -k}`, a: `${n ? 1 + k : -k}` }; }),
+      () => { const a = pick([1, 2, 5, 10]), k = ri(2, 12), n = pick([0, 1]); return { look: n ? '非反転増幅' : '反転増幅', how: n ? '利得は $1+\\dfrac{R_2}{R_1}$' : '利得は $-\\dfrac{R_2}{R_1}$', step: `$\\dfrac{R_2}{R_1}=${k}$`, q: `R_1=${a}${u('k\\Omega')},\\quad R_2=${a * k}${u('k\\Omega')}`, ask: `オペアンプの${n ? '非反転' : '反転'}増幅回路の電圧利得（符号も含む。$R_2$ は出力から −入力への帰還抵抗、$R_1$ は −入力につながるもう1本）`, ans: `${n ? 1 + k : -k}`, a: `${n ? 1 + k : -k}` }; }),
     T('elec.sum', '21010', 60, { req: ['vshort'], short: ['superpos'], alt: [], ext: [] },
       () => { const r = pick([10, 20]), a = pick([2, 5, 10]), b = pick([2, 4, 5, 10]), v1 = nz(-2, 2), v2 = nz(-2, 2), o = -(r / a * v1 + r / b * v2); return { look: '加算回路', how: '−入力は仮想接地。$v_o=-R\\left(\\dfrac{V_1}{R_1}+\\dfrac{V_2}{R_2}\\right)$', step: `$-\\left(${num(r / a)}\\times(${v1})+${num(r / b)}\\times(${v2})\\right)$`, q: `R=${r},\\;R_1=${a},\\;R_2=${b}${u('[k\\Omega]')},\\;V_1=${v1},\\;V_2=${v2}${u('[V]')}`, ask: '反転加算回路（帰還抵抗 $R$）の出力は何 V か（飽和しないとする）', ans: num(o), a: `${num(o)}${u('V')}` }; }),
     T('elec.mos', '21010', 75, { req: ['satcheck'], short: ['bias'], alt: [], ext: [] },
-      () => { const k = pick([1, 2, 4]), o = ri(1, 3), s = pick([0, 1]), d = s ? o + ri(1, 3) : o / 2, i = s ? k / 2 * o * o : k * (o * d - d * d / 2); return { look: 'MOSFET の電流', how: '$V_{DS}$ と $V_{GS}-V_{th}$ を比べて、飽和か線形かを決める', step: `$V_{GS}-V_{th}=${o}${u('V')}$ なので${s ? '飽和：$\\dfrac K2(V_{GS}-V_{th})^2$' : '線形：$K\\left[(V_{GS}-V_{th})V_{DS}-\\dfrac{V_{DS}^2}2\\right]$'}`, q: `K=${k}${u('mA/V^2')},\\;V_{th}=1,\\;V_{GS}=${o + 1},\\;V_{DS}=${num(d)}${u('[V]')}`, ask: 'NMOS のドレイン電流は何 mA か', ans: num(i), a: `${num(i)}${u('mA')}` }; }),
+      () => { const k = pick([1, 2, 4]), o = ri(1, 3), s = pick([0, 1]), d = s ? o + ri(1, 3) : o / 2, i = s ? k / 2 * o * o : k * (o * d - d * d / 2); return { look: 'MOSFET の電流', how: '$V_{DS}$ と $V_{GS}-V_{th}$ を比べて、飽和か線形かを決める', step: `$V_{GS}-V_{th}=${o}${u('V')}$ なので${s ? '飽和：$\\dfrac K2(V_{GS}-V_{th})^2$' : '線形：$K\\left[(V_{GS}-V_{th})V_{DS}-\\dfrac{V_{DS}^2}2\\right]$'}`, q: `K=${k}${u('mA/V^2')},\\;V_{th}=1,\\;V_{GS}=${o + 1},\\;V_{DS}=${num(d)}${u('[V]')}`, ask: 'NMOS のドレイン電流は何 mA か（飽和領域の電流を $\\dfrac{K}{2}(V_{GS}-V_{th})^2$ とする）', ans: num(i), a: `${num(i)}${u('mA')}` }; }),
     T('elec.emitter', '22120', 110, { req: ['bias'], short: ['divider'], alt: [], ext: [] },
       () => { const vb = pick([1.7, 2.7, 3.7]), re = vb - 0.7, rc = pick([2, 3, 4]), v = pick([12, 15]), k = pick([1, 2]), i = k, r2 = 10, r1 = num(10 * (v / vb - 1)); return { look: '電流帰還バイアス', how: 'ベースの電位 → エミッタの電位（−0.7 V）→ 電流 → コレクタの電位', step: `$V_E=${num(vb)}-0.7=${num(re)}${u('V')},\\ I=${i}${u('mA')}$`, q: `V_{CC}=${v}${u('V')},\\;V_B=${vb}${u('V')},\\;R_E=${num(re / k)}${u('k\\Omega')},\\;R_C=${rc}${u('k\\Omega')}`, ask: 'NPN（$V_{BE}=0.7$ V、ベース電流は無視）のコレクタの電位は何 V か', ans: num(v - rc * i), a: `${num(v - rc * i)}${u('V')}` }; }),
   ],
@@ -124,7 +124,7 @@ const GEN = {
     T('semi.rho', '21010', 75, { req: ['drift'], short: [], alt: [], ext: [] },
       () => { const e = pick([15, 16, 17]), m = pick([1250, 1000, 500, 625]), s = 1.6e-19 * 10 ** e * m; return { look: '導電率', how: '$\\sigma=qn\\mu$', step: `$1.6\\times10^{-19}\\times10^{${e}}\\times${m}$`, q: `n=10^{${e}}${u('cm^{-3}')},\\quad\\mu=${m}${u('cm^2/(V\\cdot s)')},\\quad q=1.6\\times10^{-19}${u('C')}`, ask: '導電率は何 S/cm か', ans: num(s), a: `${num(s)}${u('S/cm')}` }; }),
     T('semi.depl', '21110', 80, { req: ['poisson'], short: [], alt: [], ext: [] },
-      () => { const k = pick([3, 8, 15, 24]), m = Math.sqrt(k + 1), w = pick([0, 1]); return { look: '空乏層の幅・容量と電圧', how: '$W\\propto\\sqrt{V_{bi}-V}$、$C\\propto\\dfrac1W$', step: `$\\sqrt{1+${k}}=${m}$`, q: `V=-${k}\\,V_{bi}`, ask: `階段接合にこの逆電圧を加えると、${w ? '接合容量' : '空乏層の幅'}は 0 V のときの何倍か`, ans: w ? `1/${m}` : `${m}`, a: w ? `\\dfrac1{${m}}` : `${m}` }; }),
+      () => { const k = pick([3, 8, 15, 24]), m = Math.sqrt(k + 1), w = pick([0, 1]); return { look: '空乏層の幅・容量と電圧', how: '$W\\propto\\sqrt{V_{bi}-V}$、$C\\propto\\dfrac1W$', step: `$\\sqrt{1+${k}}=${m}$`, q: `V=-${k}\\,V_{bi}`, ask: `階段接合にこの逆電圧を加えると、${w ? '接合容量' : '空乏層の幅'}は 0 V のときの何倍か（割り切れないときは分数で）`, ans: w ? `1/${m}` : `${m}`, a: w ? `\\dfrac1{${m}}` : `${m}` }; }),
     T('semi.einstein', '21010', 60, { req: ['drift'], short: [], alt: [], ext: [] },
       () => { const m = pick([100, 400, 500, 1000, 1500, 200]); return { look: 'アインシュタインの関係', how: '$D=\\dfrac{kT}q\\mu$', step: `$0.026\\times${m}$`, q: `\\mu=${m}${u('cm^2/(V\\cdot s)')},\\quad\\dfrac{kT}q=26${u('mV')}`, ask: '拡散係数は何 cm²/s か', ans: num(0.026 * m), a: `${num(0.026 * m)}${u('cm^2/s')}` }; }),
     T('semi.fermi', '22120', 110, { req: ['massact', 'expiv'], short: [], alt: [], ext: [] },
@@ -228,6 +228,13 @@ function formOK(text, form) {
 }
 
 // ---------------------------------------------------------------- 画面
+// 問題の式を、条件の区切り（,\quad と ,\;）で分ける。狭い画面では条件ごとに折り返す（1つの式のままだと、右の条件が画面の外に隠れる）
+export const exprParts = (q) => q.split(/,(?:\\quad\s*|\\;)/);
+function texParts(ctx, el, q, display) {
+  const ps = exprParts(q); if (ps.length < 2) { ctx.tex(el, q, display); return; }
+  el.textContent = ''; el.classList.add('dparts');
+  ps.forEach((s, i) => { const e = document.createElement('span'); el.append(e, ' '); ctx.tex(e, (display ? '\\displaystyle ' : '') + s + (i < ps.length - 1 ? ',' : ''), false); });
+}
 const KEYS = ['-', '.', '/', '^', '(', ')', '√', 'log'];
 const BKEYS = ['A', 'B', 'C', "'", '+', '(', ')', '⊕'];
 
@@ -368,7 +375,7 @@ function runDrill(view, ctx, topic, opts = {}) {
         <p class="muted small dhint-note" id="dhintnote">ヒントを開いて正解しても記録に残ります（段数つき）。3段のあとは答えを見られます（不正解として記録）。</p>
         <div id="dfb"></div>
       </div>`;
-    ctx.tex(view.querySelector('#dexpr'), p.q, true);
+    texParts(ctx, view.querySelector('#dexpr'), p.q, true);
     ctx.math(view.querySelector('.dask'));
     const inp = view.querySelector('#dans'), pv = view.querySelector('#dpv');
     inp.focus({ preventScroll: true });
@@ -482,7 +489,7 @@ function runDrill(view, ctx, topic, opts = {}) {
       </div>`;
     ctx.setImmersive(false);
     if (view.querySelector('.dmiss')) ctx.math(view.querySelector('.dmiss'));
-    view.querySelectorAll('.dr-q').forEach(el => ctx.tex(el, rows[+el.dataset.k].p.q, false));
+    view.querySelectorAll('.dr-q').forEach(el => texParts(ctx, el, rows[+el.dataset.k].p.q, false));
     const pick = (a) => a[Math.floor(Math.random() * a.length)];
     ctx.birdSay(pick(ok === n
       ? ['全問正解！ 計算が安定してきました。', 'パーフェクト！ 手が覚えてきましたね。', '全問正解です。次は時間を少し縮めてみよう。']

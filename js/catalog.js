@@ -1,8 +1,9 @@
 // 問題カタログ：問題管理表から書き出した data/*.json と、アプリ内蔵の自動判定問題をまとめて扱う
 import { PROBLEMS as BUILTIN, cardById, problemById as builtinById, unitOf as builtinUnit } from './content.js';
 import { retrievability, dueAt, TARGET_R } from './scheduler.js';
+import { resultOf } from './records.js';
 
-export const FILE_VERSION = '0.1.1';
+export const FILE_VERSION = '0.1.27';
 
 // 難易度（問題管理表と同じ6段階。0=基礎 は v0.6 で追加。v0.15 で 3〜5 の名前を変更）
 export const LEVELS = { 0: '基礎', 1: '標準', 2: '演習', 3: '院試', 4: '院試難関' };
@@ -139,14 +140,17 @@ export function pool({ fields = null, levels = null } = {}) {
   return ENTRIES.filter(e => (!fs || fs.has(e.f)) && (!ls || ls.has(e.lv)));
 }
 
-// 単元が連続しないように並べる（交互練習）
-function interleave(list) {
-  const out = [], rest = list.slice();
+// 同じ分野が続かないように並べる（交互練習）。渡された順をなるべく保ち、続くのが避けられないとき（1つの分野が半分を超える）だけ続ける
+//   残りの過半数を占める分野を後回しにすると最後に固まるので、そうなる前にその分野から出す
+export function interleave(list) {
+  const out = [], rest = list.slice(), left = {};
+  for (const e of rest) left[e.f] = (left[e.f] || 0) + 1;
   while (rest.length) {
     const prev = out.length ? out[out.length - 1].f : null;
-    let i = rest.findIndex(e => e.f !== prev);
+    const big = Object.keys(left).find(f => 2 * left[f] > rest.length);
+    let i = big && big !== prev ? rest.findIndex(e => e.f === big) : rest.findIndex(e => e.f !== prev);
     if (i < 0) i = 0;
-    out.push(rest.splice(i, 1)[0]);
+    const [e] = rest.splice(i, 1); left[e.f]--; out.push(e);
   }
   return out;
 }
@@ -175,7 +179,7 @@ export function pickReview(state, { fields = null, size = 8 } = {}) {
   return interleave(dueEntries(state, { fields }).slice(0, size)).map(e => ({ kind: 'problem', pid: e.id }));
 }
 export function nextReviewTime(state) {
-  const ts = Object.values(state.pstat || {}).map(dueAt);
+  const ts = Object.entries(state.pstat || {}).filter(([id]) => entryById.has(id)).map(([, v]) => dueAt(v));   // 今は無い問題は復習に出ない
   return ts.length ? Math.min(...ts) : null;
 }
 
@@ -202,18 +206,18 @@ export function pickToday(state, { levels = null, size = 8, weak = null, weakNam
     if (out.length >= Math.max(0, size - newMin)) break;
     if ((dueN[e.f] || 0) >= dueFieldCap) continue;
     dueN[e.f] = (dueN[e.f] || 0) + 1;
-    add(e, (last.get(e.id) || {}).g < 3 ? '前回完答できなかった問題の復習' : '復習の時期', 'due');
+    add(e, last.has(e.id) && resultOf(last.get(e.id)) !== 'full' ? '前回完答できなかった問題の復習' : '復習の時期', 'due');
   }
   const room = () => size - out.length;
   const fieldCap = Math.max(2, Math.ceil(size / 3));
   // 復習以外：1つの分野から1回の3分の1まで、かつ復習と合わせて半分まで
-  const fieldN = (f) => {
-    const nd = out.filter(x => x.tag !== 'due' && x.e.f === f).length, all = out.filter(x => x.e.f === f).length;
-    return all >= dueFieldCap ? Infinity : nd;
+  const fieldFull = (f, got = []) => {   // got：まだ out に入れていない、選びかけの問題
+    const g = got.filter(x => x.f === f).length, nd = out.filter(x => x.tag !== 'due' && x.e.f === f).length, all = out.filter(x => x.e.f === f).length;
+    return nd + g >= fieldCap || all + g >= dueFieldCap;
   };
   // 解法の問題から1問：選んだ難易度の中で、未着手をやさしい順（頻出度の高い順）
   const fromTech = (t, pred = () => true) => {
-    const c = t.main.map(id => entryById.get(id)).filter(e => e && !used.has(e.id) && (!lv || lv.has(e.lv)) && !state.problems[e.id] && fieldN(e.f) < fieldCap && pred(e));
+    const c = t.main.map(id => entryById.get(id)).filter(e => e && !used.has(e.id) && (!lv || lv.has(e.lv)) && !state.problems[e.id] && !fieldFull(e.f) && pred(e));
     c.sort((a, b) => a.lv - b.lv || ((b.v || 2) - (a.v || 2)));
     return c[0] || null;
   };
@@ -241,7 +245,7 @@ export function pickToday(state, { levels = null, size = 8, weak = null, weakNam
       if (!e || used.has(e.id) || got.includes(e)) continue;
       // 未着手が尽きたときは解いたことのある問題も候補になるが、3日以内に解いた問題は出さない
       if (state.problems[e.id] && Date.now() - state.problems[e.id].last < 3 * 86400000) continue;
-      if (fieldN(e.f) + got.filter(x => x.f === e.f).length >= fieldCap) continue;
+      if (fieldFull(e.f, got)) continue;
       got.push(e);
       if (got.length >= n) break;
     }
@@ -296,6 +300,27 @@ const cmpKey = (a, b) => { for (let i = 0; i < a.length; i++) if (a[i] !== b[i])
 // ---------- 検索（data/search.json を初めて使うときに読む） ----------
 // 比較用の正規化：tools/tags.py の norm() と同じ規則（全角半角・大文字小文字・中黒や空白の違いを無視）
 export const normText = (s) => String(s || '').normalize('NFKC').toLowerCase().replace(/[・･\s、,／/()（）「」\-−ー~〜]/g, '');
+// 言い換え：左の言葉で探したら、右（教材で使っている言葉）でも探す。同じものを指す言葉だけを書く（関連する題材へは広げない）
+const ALIAS = new Map([
+  ['演算増幅器', 'オペアンプ'], ['OPアンプ', 'オペアンプ'], ['OPAMP', 'オペアンプ'], ['バーチャルショート', '仮想短絡'], ['イマジナリーショート', '仮想短絡'], ['仮想接地', '仮想短絡'],
+  ['重ねの理', '重ね合わせ'], ['重ね合せ', '重ね合わせ'], ['鳳テブナン', 'テブナン'], ['キルヒホッフ', '節点方程式'], ['ホイートストン', 'ブリッジ'], ['CR回路', 'RC回路'],
+  ['キャパシタ', 'コンデンサ'], ['インダクタ', 'コイル'], ['トランス', '変圧器'], ['電場', '電界'], ['磁場', '磁界'], ['ファラデー', '電磁誘導'],
+  ['ゲイン', '利得'], ['カットオフ', '遮断周波数'], ['カットオフ周波数', '遮断周波数'], ['低域通過', 'ローパス'], ['LPF', 'ローパス'], ['サンプリング', '標本化'], ['帰還', 'フィードバック'],
+  ['BJT', 'バイポーラ', 'エミッタ'], ['コレクタ接地', 'エミッタフォロワ'], ['コンパレータ', '比較回路', 'シュミットトリガ'], ['閾値', 'しきい値'], ['スレッショルド', 'しきい値'],
+  ['モーター', '電動機'], ['直流機', '直流電動機'], ['直流モーター', '直流電動機'], ['DCモーター', '直流電動機'], ['誘導機', '誘導電動機'], ['誘導モーター', '誘導電動機'],
+  ['スター結線', 'Y結線'], ['星形結線', 'Y結線'], ['デルタ', 'Δ結線'], ['デルタ結線', 'Δ結線'], ['三角結線', 'Δ結線'],
+  ['二進数', '2進'], ['二進', '2進'], ['EXOR', 'XOR'], ['排他的論理和', 'XOR'], ['論理回路', 'デジタル回路'],
+].map(([a, ...b]) => [normText(a), b.map(normText)]));
+// 1つの語と、その言い換え（「〜の法則」などを付けても引ける）
+export function altTerms(t) { return [t, ...(ALIAS.get(t) || ALIAS.get(t.replace(/(の法則|の定理|の理|の(第[12一二])?(電流|電圧|法)則)$/, '')) || [])]; }
+// 検索の言葉を語に分ける。全体で問題番号になるとき（「DC 008」）は分けない
+function queryTerms(query) {
+  const whole = normText(query);
+  if (whole && ENTRIES.some(e => normText(e.id) === whole)) return [whole];
+  return String(query || '').split(/[\s　]+/).map(normText).filter(Boolean);
+}
+// 解法カードの検索：すべての語（か言い換え）を含むか。表記の揺れは問題の検索と同じ規則でそろえる
+export function textMatches(text, query) { const x = normText(text); return queryTerms(query).every(t => altTerms(t).some(a => x.includes(a))); }
 let searchIndex = null;
 export async function loadSearch() {
   if (!searchIndex) {
@@ -319,37 +344,41 @@ const fieldText = (f) => {
 const ID_TERM = (t) => /\d/.test(t) && /[a-z]/.test(t);
 const natId = (a, b) => a.localeCompare(b, 'en', { numeric: true });
 export async function searchProblems(query, { levels = null } = {}) {
-  const terms = String(query || '').split(/[\s　]+/).map(normText).filter(Boolean);
+  const terms = queryTerms(query);
   if (!terms.length) return [];
   const items = await loadSearch();
   const ls = levels && new Set(levels);
-  const out = [];
+  const out = [], alts = terms.map(altTerms), direct = terms.map(() => false);
   let hidden = 0;
   for (const [id, text] of items) {
     const idn = normText(id);
     const e = entryById.get(id);
     if (!e) continue;
     const ft = fieldText(fieldByKey[e.f]);
-    if (!terms.every(t => text.includes(t) || idn.includes(t) || ft.includes(t))) continue;
+    const hit = (t) => text.includes(t) || idn.includes(t) || ft.includes(t);
+    terms.forEach((t, i) => { if (hit(t)) direct[i] = true; });
+    if (!alts.every((as, i) => hit(terms[i]) || as.slice(1).some(a => text.includes(a) || ft.includes(a)))) continue;
     const exact = terms.some(t => t === idn);
     if (ls && !ls.has(e.lv) && !exact) { hidden++; continue; }
     const tags = (e.tg || []).map(normText), theme = normText((e.th || '').replace(/<[^>]+>|\$[^$]*\$/g, ''));
     let score = 0, byId = true;
-    for (const t of terms) {
+    for (const [i, t] of terms.entries()) {
+      const as = alts[i];
       const idHit = idn.includes(t) && (ID_TERM(t) || /^\d+$/.test(t) || !text.includes(t) && !ft.includes(t));
       if (!idHit) byId = false;
-      score += idn === t ? 100 : idn.includes(t) && ID_TERM(t) ? 10 : tags.includes(t) ? 3 : theme.includes(t) ? 2 : tags.some(x => x.includes(t)) ? 1.5 : 1;
+      score += idn === t ? 100 : idn.includes(t) && ID_TERM(t) ? 10 : as.some(a => tags.includes(a)) ? 3 : as.some(a => theme.includes(a)) ? 2 : tags.some(x => as.some(a => x.includes(a))) ? 1.5 : 1;
     }
     out.push({ e, score, byId });
   }
   out.sort((a, b) => b.score - a.score || (a.byId && b.byId ? natId(a.e.id, b.e.id) : a.e.lv - b.e.lv || (a.e.id < b.e.id ? -1 : 1)));
   const res = out.map(x => x.e);
   res.hiddenByLevel = hidden;
+  res.viaAlias = terms.some((t, i) => !direct[i] && alts[i].length > 1);   // 入力した言葉そのものは教材に無く、言い換えで見つけた
   return res;
 }
 // 問題番号がそのまま一致する問題（無ければ null）。検索結果の並べ替え・絞り込みのあとも先頭に置くのに使う
 export function exactIdHit(query) {
-  const terms = String(query || '').split(/[\s　]+/).map(normText).filter(Boolean);
+  const terms = queryTerms(query);
   for (const e of ENTRIES) { const idn = normText(e.id); if (terms.includes(idn)) return e; }
   return null;
 }

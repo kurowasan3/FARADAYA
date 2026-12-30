@@ -6,9 +6,9 @@
 import { parse, compile, splitRelation, freeVars } from './parser.js';
 import { analyzePlane, solveRoots, fmtComplex, fmtNum, holds as holdsEq } from './plane.js';
 
-export const FILE_VERSION = '0.1.1';
+export const FILE_VERSION = '0.1.27';
 export const COLORS = ['#2f6fdf', '#d9463b', '#2e9d5b', '#8e4fd6', '#e08a1e', '#1a9aa8'];
-const RESERVED = new Set(['x', 'y', 't', 'θ', 'r']);
+const RESERVED = new Set(['x', 'y', 't', 'θ']);   // r は、r = … （極座標）の行のほかでは、半径などの文字として使える
 const TAU = Math.PI * 2;
 
 const paramsOf = (...asts) => {
@@ -16,6 +16,14 @@ const paramsOf = (...asts) => {
   for (const a of asts) for (const v of freeVars(a)) if (!RESERVED.has(v)) s.add(v);
   return s;
 };
+// 横軸を t や θ と書いた関数（v(t)=e^(-t) など）は、t を x と読みかえる。x と両方あれば決められない
+function horizontal(ast, vars, on = null) {
+  const alt = ['t', 'θ'].filter(v => vars.has(v)), f = compile(ast), params = paramsOf(ast);
+  if (vars.has('y')) throw new Error('右辺に y があると、関数として描けません');
+  if (alt.length + (vars.has('x') ? 1 : 0) > 1 || (on && vars.has('x') && on !== 'x') || (on && alt.length && !alt.includes(on))) throw new Error('横軸にする文字（x・t・θ）は1つにしてください');
+  const k = alt[0]; return { kind: 'fx', f: k ? (s) => { s[k] = s.x; return f(s); } : f, params };
+}
+const noCurveVar = (...sets) => { for (const v of ['t', 'θ']) if (sets.some(s => s.has(v))) throw new Error(v === 't' ? 't を使う曲線は (cos t, sin t) か y=… の形で書いてください' : 'θ を使う曲線は r=… か y=… の形で書いてください'); };
 const constValue = (src) => {
   const a = parse(src);
   if (freeVars(a).size) throw new Error('範囲には数を入れてください');
@@ -74,23 +82,26 @@ export function analyze(raw) {
     }
     if (fv.has('y')) throw new Error('y を含む式には「=」か不等号が必要です');
     if (fv.has('θ')) return { kind: 'polar', f: compile(ast), trange: trange || [0, TAU], params: paramsOf(ast) };
-    return { kind: 'fx', f: compile(ast), params: paramsOf(ast) };
+    return horizontal(ast, fv);
   }
 
   if (ops.length === 1 && ops[0] === '=') {
     const [L, R] = parts;
     if (!L || !R) throw new Error('「=」の両側に式が必要です');
-    const ra = parse(R);
-    if (/^[a-zA-Z]$/.test(L) && !RESERVED.has(L) && freeVars(ra).size === 0) {
+    const ra = parse(R), fdef = L.match(/^([a-zA-Z])\s*\(\s*(x|t|θ)\s*\)$/);
+    if (fdef && fdef[1] !== fdef[2]) return horizontal(ra, freeVars(ra), fdef[2]);   // f(x)=…・v(t)=…
+    if (/^[a-zA-Z]$/.test(L) && !RESERVED.has(L) && L !== 'r' && freeVars(ra).size === 0) {
       return { kind: 'param', name: L, value: compile(ra)({}), params: new Set() };
     }
     const rv = freeVars(ra);
-    if (L === 'y' && !rv.has('y')) return { kind: 'fx', f: compile(ra), params: paramsOf(ra) };
-    if (L === 'x' && !rv.has('x') ) return { kind: 'fy', f: compile(ra), params: paramsOf(ra) };
+    if (L === 'y' && !rv.has('y')) return horizontal(ra, rv);
+    if (L === 'x' && !rv.has('x') && !rv.has('t') && !rv.has('θ')) return { kind: 'fy', f: compile(ra), params: paramsOf(ra) };
     if (L === 'r') return { kind: 'polar', f: compile(ra), trange: trange || [0, TAU], params: paramsOf(ra) };
     const la = parse(L);
     const lv = freeVars(la);
-    if (R === 'y' && !lv.has('y')) return { kind: 'fx', f: compile(la), params: paramsOf(la) };
+    if (R === 'y' && !lv.has('y')) return horizontal(la, lv);
+    noCurveVar(lv, rv);
+    if (![lv, rv].some(s => s.has('x') || s.has('y'))) throw new Error('x も y もない式は描けません。文字の値は a=2 のように数で決めてください');
     const fl = compile(la), fr = compile(ra);
     return { kind: 'implicit', g: (s) => fl(s) - fr(s), params: paramsOf(la, ra) };
   }
@@ -101,7 +112,7 @@ export function analyze(raw) {
   for (let i = 0; i < ops.length; i++) {
     const L = parts[i], R = parts[i + 1];
     if (!L || !R) throw new Error('不等号の両側に式が必要です');
-    const la = parse(L), ra = parse(R);
+    const la = parse(L), ra = parse(R); noCurveVar(freeVars(la), freeVars(ra));
     for (const p of paramsOf(la, ra)) params.add(p);
     const fl = compile(la), fr = compile(ra);
     const g = (s) => fl(s) - fr(s);
@@ -153,7 +164,7 @@ export function analyzeFlat(srcs) {
     const m = t.match(VDEF2);
     if (m && vnames.has(m[1])) return true;
     if (/[·×]|\bdot\(|\bcross\(/.test(t)) return true;
-    const letters = t.replace(/\b(sin|cos|tan|log|exp|sqrt|abs|pi|dot|cross|norm)\b/g, ' ').match(/[A-Za-zα-ωΑ-Ω]/g) || [];
+    const letters = t.replace(/theta|arcsin|arccos|arctan|asin|acos|atan|sinh|cosh|tanh|sin|cos|tan|log|exp|sqrt|abs|pi|dot|cross|norm/g, ' ').match(/[A-Za-zα-ωΑ-Ω]/g) || [];
     return letters.some(c => c === 'p' || vnames.has(c));
   };
   const vecIdx = srcs.map((s, i) => isVec(s) ? i : -1).filter(i => i >= 0);
@@ -304,6 +315,29 @@ export function sampleCurve(evalAt, uOf, pOf, qOf, n, m, { marks = false } = {})
   const seen = new Map();
   for (const x of mk) { const key = `${Math.round(x.px * 2)},${Math.round(x.py * 2)}`; const y = seen.get(key); if (!y || (y.open && !x.open)) seen.set(key, x); }
   return { segs, marks: [...seen.values()], bands };
+}
+
+// 媒介変数の曲線の標本：at(t) → 画面の位置 [px, py]（値が無ければ null）。戻り値はつながった折れ線の一覧
+//   隣の点が離れている所・間の点が弦から外れる所は半分ずつ細かくする。どこまで細かくしても離れたままなら跳びとみなして線を切る
+export function sampleParam(at, t0, t1, W, H, N = 1200) {
+  const segs = []; let cur = null, left = 120000;
+  const get = (t) => { left--; let p; try { p = at(t); } catch (e) { p = null; } return p && Number.isFinite(p[0]) && Number.isFinite(p[1]) ? [Math.max(-1e6, Math.min(1e6, p[0])), Math.max(-1e6, Math.min(1e6, p[1]))] : null; };
+  const far = (a, b) => (a[0] < -9 && b[0] < -9) || (a[1] < -9 && b[1] < -9) || (a[0] > W + 9 && b[0] > W + 9) || (a[1] > H + 9 && b[1] > H + 9);   // 線分が画面の外
+  const put = (p) => { if (!cur) { cur = []; segs.push(cur); } cur.push(p); };
+  const join = (ta, a, tb, b, d) => {   // a は置いてある。b まで
+    if (!a || !b) { cur = null; if (b) put(b); return; }
+    const L = Math.hypot(b[0] - a[0], b[1] - a[1]); if (d && L <= 4) { put(b); return; }
+    const tm = ta + (tb - ta) * (d ? 0.5 : 0.382), m = get(tm); if (!m) { cur = null; put(b); return; }
+    if (far(a, b) && far(a, m) && far(m, b)) { put(b); return; }
+    const off = L > 1e-9 ? Math.abs((m[0] - a[0]) * (b[1] - a[1]) - (m[1] - a[1]) * (b[0] - a[0])) / L : Math.hypot(m[0] - a[0], m[1] - a[1]);
+    if (L <= 4 && off <= 1) { put(b); return; }
+    if (d > 40 || !(tm > Math.min(ta, tb) && tm < Math.max(ta, tb))) { cur = null; put(b); return; }
+    if (left < 0) { put(b); return; }
+    join(ta, a, tm, m, d + 1); join(tm, m, tb, b, d + 1);
+  };
+  let tp = t0, p = get(t0); if (p) put(p);
+  for (let k = 1; k <= N; k++) { const t = t0 + (t1 - t0) * k / N, q = get(t); join(tp, p, t, q, 0); tp = t; p = q; }
+  return segs;
 }
 
 export class Graph {
@@ -639,6 +673,8 @@ export class Graph {
     return r;
   }
 
+  pathParam(at, t0, t1, N) { const { ctx } = this; ctx.beginPath(); for (const seg of sampleParam(at, t0, t1, this.W, this.H, N)) seg.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); }
+
   // 跳びの端の丸：閉じた端（その点の値）は塗った丸、開いた端は地の色で塗って縁だけ
   drawMarks(marks, color) {
     const { ctx } = this;
@@ -662,21 +698,26 @@ export class Graph {
       for (let i = 0; i < nx; i++) { s.x = this.wx(i * cell); v[j * nx + i] = g(s); }
     }
     ctx.beginPath();
-    const lerp = (a, b) => a / (a - b);
+    // 符号の変わる辺の上で、本当に 0 になる点を二分法で探す。0 に近づかなければ、極（1/x など）か跳びなので境界でない
+    const cross = (X0, Y0, a, X1, Y1, b) => {
+      let l = 0, r = 1, vl = a, vr = b; const big = Math.max(Math.abs(a), Math.abs(b));
+      for (let k = 0; k < 9; k++) { const m = (l + r) / 2; s.x = this.wx(X0 + (X1 - X0) * m); s.y = this.wy(Y0 + (Y1 - Y0) * m); const v = g(s); if (!Number.isFinite(v)) return; if ((v > 0) === (vl > 0)) { l = m; vl = v; } else { r = m; vr = v; } }
+      if (Math.abs(vl) + Math.abs(vr) > 0.5 * big) return;
+      const q = l + (r - l) * (vl === vr ? 0.5 : vl / (vl - vr)); pts.push([X0 + (X1 - X0) * q, Y0 + (Y1 - Y0) * q]);
+    };
+    let pts = [];
     for (let j = 0; j < ny - 1; j++) {
       for (let i = 0; i < nx - 1; i++) {
         const a = v[j * nx + i], b = v[j * nx + i + 1], c = v[(j + 1) * nx + i + 1], d = v[(j + 1) * nx + i];
         if (!(Number.isFinite(a) && Number.isFinite(b) && Number.isFinite(c) && Number.isFinite(d))) continue;
-        const pts = [];
+        pts = [];
         const X = i * cell, Y = j * cell;
-        if ((a > 0) !== (b > 0)) pts.push([X + cell * lerp(a, b), Y]);
-        if ((b > 0) !== (c > 0)) pts.push([X + cell, Y + cell * lerp(b, c)]);
-        if ((d > 0) !== (c > 0)) pts.push([X + cell * lerp(d, c), Y + cell]);
-        if ((a > 0) !== (d > 0)) pts.push([X, Y + cell * lerp(a, d)]);
+        if ((a > 0) !== (b > 0)) cross(X, Y, a, X + cell, Y, b);
+        if ((b > 0) !== (c > 0)) cross(X + cell, Y, b, X + cell, Y + cell, c);
+        if ((d > 0) !== (c > 0)) cross(X, Y + cell, d, X + cell, Y + cell, c);
+        if ((a > 0) !== (d > 0)) cross(X, Y, a, X, Y + cell, d);
         if (pts.length < 2) continue;
-        // 符号が逆でも値が大きく跳ぶ所（1/x の極など）は境界でない
         const m = Math.max(Math.abs(a), Math.abs(b), Math.abs(c), Math.abs(d));
-        if (m > 1e3 * (1 + Math.min(Math.abs(a), Math.abs(b), Math.abs(c), Math.abs(d)))) continue;
         if (opts) {
           const mx = (pts[0][0] + pts[1][0]) / 2, my = (pts[0][1] + pts[1][1]) / 2;
           s.x = this.wx(mx); s.y = this.wy(my);
@@ -738,17 +779,7 @@ export class Graph {
       case 'implicitc': this.pathImplicit(a.g, s, { verify: true, keep: a.mask }); this.strokePath(it.color); break;
       case 'pcurve2': {
         const [t0, t1] = a.trange;
-        const N = 1500;
-        ctx.beginPath();
-        let pen = false;
-        for (let k = 0; k <= N; k++) {
-          s[a.tv] = t0 + (t1 - t0) * k / N;
-          let xy;
-          try { xy = (!a.mask || a.mask(s)) ? a.xy(s) : null; } catch (e) { xy = null; }
-          if (!xy || !Number.isFinite(xy[0]) || !Number.isFinite(xy[1])) { pen = false; continue; }
-          const px = this.sx(xy[0]), py = this.sy(xy[1]);
-          if (pen) ctx.lineTo(px, py); else { ctx.moveTo(px, py); pen = true; }
-        }
+        this.pathParam((t) => { s[a.tv] = t; const xy = (!a.mask || a.mask(s)) ? a.xy(s) : null; return xy && [this.sx(xy[0]), this.sy(xy[1])]; }, t0, t1, 1500);
         this.strokePath(it.color);
         break;
       }
@@ -780,18 +811,10 @@ export class Graph {
       case 'pcurve':
       case 'polar': {
         const [t0, t1] = a.trange;
-        const N = 1200;
-        ctx.beginPath();
-        let pen = false;
-        for (let k = 0; k <= N; k++) {
-          const t = t0 + (t1 - t0) * k / N;
-          let x, y;
-          if (a.kind === 'pcurve') { s.t = t; x = a.fx(s); y = a.fy(s); }
-          else { s['θ'] = t; s.t = t; const r = a.f(s); x = r * Math.cos(t); y = r * Math.sin(t); }
-          if (!Number.isFinite(x) || !Number.isFinite(y)) { pen = false; continue; }
-          const px = this.sx(x), py = this.sy(y);
-          if (pen) ctx.lineTo(px, py); else { ctx.moveTo(px, py); pen = true; }
-        }
+        this.pathParam((t) => {
+          if (a.kind === 'pcurve') { s.t = t; return [this.sx(a.fx(s)), this.sy(a.fy(s))]; }
+          s['θ'] = t; s.t = t; const r = a.f(s); return [this.sx(r * Math.cos(t)), this.sy(r * Math.sin(t))];
+        }, t0, t1, 1200);
         this.strokePath(it.color);
         break;
       }
@@ -802,7 +825,7 @@ export class Graph {
         ctx.beginPath(); ctx.arc(this.sx(x), this.sy(y), 4.5, 0, TAU); ctx.fill();
         ctx.font = '12px -apple-system, "Hiragino Sans", system-ui, sans-serif';
         ctx.textAlign = 'left';
-        ctx.fillText(`(${+x.toFixed(3)}, ${+y.toFixed(3)})`, this.sx(x) + 8, this.sy(y) - 8);
+        ctx.fillText(`(${+x.toPrecision(4)}, ${+y.toPrecision(4)})`, this.sx(x) + 8, this.sy(y) - 8);
         break;
       }
     }

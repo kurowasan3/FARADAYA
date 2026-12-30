@@ -1,5 +1,5 @@
 // デジタル回路の計算。値は 0・1・X（不定）。どの素子も入力の変化から 1τ（ゲート遅延）後に出力が変わる
-import { analyzeNet } from './net.js';
+import { analyzeNet, touching } from './net.js';
 import { PARTS } from './parts.js';
 export const X = 'X';
 const not = (a) => (a === X ? X : a ? 0 : 1);
@@ -9,6 +9,8 @@ const xor = (v) => (v.includes(X) ? X : v.reduce((a, b) => a ^ b, 0));
 const maj = (a, b, c) => or([and([a, b]), and([b, c]), and([a, c])]);
 // 立ち上がり（0 → 1）だけで動く。不定からの変化では動かさない
 const rise = (s, c) => { const r = s.c === 0 && c === 1; s.c = c; return r; };
+// 電源を入れた直後は、まだ信号が届いていないだけの X で記憶を消さない（フリップフロップと同じく Q = 0 から始める）。64τ 待っても X なら本当の不定
+const boot = (v, s) => { if (s.b === undefined) s.b = 0; if (s.b < 64) s.b = v.includes(X) ? s.b + 1 : 64; return s.b < 64; };
 const FN = {
   IN: (v, s, c) => [+c.p.v ? 1 : 0], H: () => [1], LO: () => [0],
   CLK: (v, s, c, t) => { const p = Math.max(2, Math.round(c.p.per || 40)); return [Math.floor((t % p) / (p / 2)) ? 1 : 0]; },
@@ -17,8 +19,8 @@ const FN = {
   DFF: (v, s) => { if (rise(s, v[1])) s.q = v[0]; return [s.q, not(s.q)]; },
   TFF: (v, s) => { if (rise(s, v[1])) s.q = v[0] === X ? X : v[0] ? not(s.q) : s.q; return [s.q, not(s.q)]; },
   JK: (v, s) => { if (rise(s, v[1])) { const [j, , k] = v; s.q = j === X || k === X ? X : j && k ? not(s.q) : j ? 1 : k ? 0 : s.q; } return [s.q, not(s.q)]; },
-  SR: (v, s) => { const [a, b] = v; if (a === 1 && b === 1) { s.q = X; return [0, 0]; } if (a === X || b === X) s.q = X; else if (a) s.q = 1; else if (b) s.q = 0; return [s.q, not(s.q)]; },
-  DL: (v, s) => { if (v[1] === 1) s.q = v[0]; else if (v[1] === X) s.q = X; return [s.q, not(s.q)]; },
+  SR: (v, s) => { const [a, b] = v; if (boot(v, s)) return [s.q, not(s.q)]; if (a === 1 && b === 1) { s.q = X; return [0, 0]; } if (a === X || b === X) s.q = X; else if (a) s.q = 1; else if (b) s.q = 0; return [s.q, not(s.q)]; },
+  DL: (v, s) => { if (boot(v, s)) return [s.q, not(s.q)]; if (v[1] === 1) s.q = v[0]; else if (v[1] === X) s.q = X; return [s.q, not(s.q)]; },
   HA: (v) => [xor(v), and(v)], FA: (v) => [xor(v), maj(...v)], MUX: (v) => [v[2] === X ? (v[0] === v[1] ? v[0] : X) : v[2] ? v[1] : v[0]],
   CNT: (v, s) => { const r = rise(s, v[0]); if (v[1] === 1) s.n = 0; else if (r) s.n = (s.n + 1) & 15; return [0, 1, 2, 3].map(i => (s.n >> i) & 1); },
 };
@@ -39,6 +41,7 @@ export class Logic {
     const fl = [...new Set(this.U.filter(u => u.in.some(i => !drv[i])).map(u => u.c.id))];
     if (fl.length) this.warn.push(`入力がつながっていません（値は X になります）：${fl.join('、')}`);
     const bad = [...new Set(this.U.filter(u => u.out.some(o => drv[o] > 1)).map(u => u.c.id))];
+    this.warn.push(...touching(doc, A));
     if (bad.length) this.warn.push(`出力どうしがつながっています：${bad.join('、')}`);
     this.reset();
   }
@@ -74,7 +77,7 @@ export function truthTable(doc) {
     L.reset();
     if (!L.settle()) return { error: 'ループのある回路で値が落ち着かないため、真理値表を作れません。' };
     const o = outC.map(c => L.inOf(c)[0]);
-    if (o.includes(X)) return { error: L.warn.length ? '値が決まらない出力（X）があります。つながっていない入力がないか確かめてください。' : '前の状態を覚える回路（ラッチ）なので、真理値表では表せません。' };
+    if (o.includes(X)) return { error: L.warn.length ? '値が決まらない出力（X）があります。つながっていない入力がないか確かめてください。' : '出力が入力だけでは決まらない回路（ラッチや発振回路のように、出力を入力に戻した回路）なので、真理値表では表せません。' };
     rows.push({ i: inC.map(c => +c.p.v), o });
   }
   // 前の値で結果が変わる回路（帰還のあるラッチ）：逆の順で調べて食い違ったら表にしない
@@ -100,15 +103,23 @@ export function minimize(ones, n) {
   let left = [...ones], pick = [];
   for (const x of ones) { const c = primes.filter(p => cov(p, x)); if (c.length === 1 && !pick.includes(c[0])) pick.push(c[0]); }
   left = left.filter(x => !pick.some(p => cov(p, x)));
-  // 残りは、足りる最小の個数を総当たり（候補が多いときは貪欲に）
-  const cand = primes.filter(p => !pick.includes(p) && left.some(x => cov(p, x)));
+  // 残りは、項の数 → 文字の数 の順に最小の組を分枝限定で探す。調べる回数が上限を超えたら、それまでの最良を返す（exact = false）
   const bits = (p) => { let k = 0; for (let i = 0; i < n; i++) if (!(p.m >> i & 1)) k++; return k; };
+  let exact = true;
   if (left.length) {
-    let best = null;
-    if (cand.length <= 16) for (let s = 1; s < 1 << cand.length; s++) { const c = cand.filter((_, i) => s >> i & 1); if (left.every(x => c.some(p => cov(p, x)))) { const cost = c.length * 100 + c.reduce((a, p) => a + bits(p), 0); if (!best || cost < best.cost) best = { c, cost }; } }
-    else { const c = []; let r = left; while (r.length) { const p = cand.reduce((a, b) => (r.filter(x => cov(b, x)).length > r.filter(x => cov(a, x)).length ? b : a)); c.push(p); r = r.filter(x => !cov(p, x)); } best = { c }; }
-    pick = pick.concat(best.c);
+    const cand = primes.map(p => ({ p, on: left.filter(x => cov(p, x)), cost: 100 + bits(p) })).filter(q => q.on.length), by = new Map(left.map(x => [x, cand.filter(q => cov(q.p, x))]));
+    let best = null, cost = Infinity, count = 0;
+    const go = (rest, c, sum) => {
+      if (!rest.length) { if (sum < cost) { cost = sum; best = c; } return; }
+      if (best && ++count > 20000) { exact = false; return; }
+      const gain = (q) => rest.reduce((a, x) => a + (cov(q.p, x) ? 1 : 0), 0);
+      if (sum + Math.ceil(rest.length / Math.max(...cand.map(gain))) * 100 >= cost) return;
+      const x = rest.reduce((a, b) => (by.get(b).length < by.get(a).length ? b : a));   // 選び方の少ない行から決める
+      for (const [q] of by.get(x).map(q => [q, gain(q) * 100 - q.cost]).sort((a, b) => b[1] - a[1])) go(rest.filter(y => !cov(q.p, y)), [...c, q.p], sum + q.cost);
+    };
+    go(left, [], 0); pick = pick.concat(best);
   }
+  pick.exact = exact;
   return pick;
 }
 export function sopTeX(terms, names) {
