@@ -123,7 +123,7 @@ export class LinePlot extends Canvas {
     if (!this.W) return; const g = this.begin(), { W, H, x, panes } = this; if (!x.length || !panes.length) { this.text(this.empty || 'まだ結果がありません', W / 2, H / 2, '#9fb9bd', 'center'); return; }
     const L = 58, R = 12, B = 22, gap = 10, ph = (H - B - 6 - gap * (panes.length - 1)) / panes.length;
     const lx = this.logX ? Math.log10 : (v) => v, a = lx(x[0]), b = lx(x[x.length - 1]), px = (v) => L + (lx(v) - a) / (b - a || 1) * (W - L - R);
-    const xt = []; if (this.logX) for (let e = Math.ceil(Math.min(a, b) - 1e-9); e <= Math.max(a, b) + 1e-9; e++) xt.push(10 ** e); else { const s = nice125(Math.abs(b - a) / Math.max(3, Math.floor((W - L) / 90))); for (let v = Math.ceil(Math.min(a, b) / s - 1e-9) * s; v <= Math.max(a, b) + s * 1e-6; v += s) xt.push(Math.abs(v) < s * 1e-9 ? 0 : v); }
+    const xt = []; if (this.logX) for (let e = Math.ceil(Math.min(a, b) - 1e-9); e <= Math.max(a, b) + 1e-9; e++) xt.push(10 ** e); else { const w = Math.abs(b - a), cnt = (s) => Math.floor(Math.max(a, b) / s + 1e-6) - Math.ceil(Math.min(a, b) / s - 1e-6) + 1; let s = nice125(w / Math.max(3, Math.floor((W - L) / 90))); if (cnt(s) < 3) s = nice125(s, -1); /* 目盛りが3本に満たなければ1段細かく */ for (let v = Math.ceil(Math.min(a, b) / s - 1e-9) * s; v <= Math.max(a, b) + s * 1e-6; v += s) xt.push(Math.abs(v) < s * 1e-9 ? 0 : v); }
     this.geo = [];
     panes.forEach((p, k) => {
       const y0 = 6 + k * (ph + gap); let lo = Infinity, hi = -Infinity;

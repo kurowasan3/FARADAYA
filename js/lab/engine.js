@@ -297,7 +297,7 @@ export class Circuit {
       this.rl = RL; this.resetNL(); x = tryAll(); this.rl = 0;
       if (x && this.els.some(el => (el.k === 'L' || el.k === 'T') && el.b.some(k => Math.abs(x[k]) * RL > 1e-3))) throw new SimError('コイル（変圧器）に直流の電圧がかかり続けるので、直流動作点がありません（電流が限りなく増えます）。直列に抵抗を入れてください。');
     }
-    if (!x) throw new SimError('直流動作点を求められません。電圧源どうしの直結や、電流源の行き先がない所がないか確かめてください。');
+    if (!x) throw new SimError('直流動作点を求められません。電圧源どうしの直結、ダイオードやトランジスタへの電圧源の直結（電流が限りなく増えます）、電流源の行き先がない所がないか確かめてください。');
     this.checkLeak(x); this.x = x; return x;
   }
   // 電流源の電流が流れる道がないと、計算用の漏れ（GMIN）だけに流れて、ありえない高電圧になる。その値は見せない
@@ -432,7 +432,7 @@ export class Circuit {
     for (const el of this.els) el.K.stamp(this, el, this.x);
     for (let i = 0; i < this.nn; i++) this.M[i * N + i] += GMIN;
     this.buildB();
-    const G = Float64Array.from(this.M), br0 = new Float64Array(N);
+    const G = this.Gac = Float64Array.from(this.M), br0 = new Float64Array(N);
     if (el0.k === 'V') br0[el0.b[0]] = 1; else { if (el0.n[0] >= 0) br0[el0.n[0]] -= 1; if (el0.n[1] >= 0) br0[el0.n[1]] += 1; }
     const at = (f) => {
       const w = 2 * Math.PI * f, Ar = Float64Array.from(G), Ai = new Float64Array(N * N);
@@ -455,6 +455,24 @@ export class Circuit {
     }
     return out;
   }
+  // 直前の交流解析の動作点が不安定か（ごく小さなずれが育って、その点から離れていくか）。発振回路・シュミットトリガなどで true
+  //   線形化した回路を刻み h の台形則（増える・減るの境目がずれない）で 2^14 歩進める行列の大きさが、まだ増え続けているかを見る。増える速さによらず見つかるよう、h を広く変える
+  unstable() {
+    const N = this.N, G = this.Gac; if (!G || !this.Bm.some(Boolean)) return false;
+    for (let e = -66; e <= 12; e++) {
+      const h = 10 ** (e / 6), A = new Float64Array(N * N); let P = new Float64Array(N * N), L = 0, d = 0, ok = true;
+      for (let k = 0; k < N * N; k++) A[k] = G[k] + 2 * this.Bm[k] / h;
+      for (let j = 0; j < N && ok; j++) { const b = new Float64Array(N); for (let i = 0; i < N; i++) b[i] = 2 * this.Bm[i * N + j] / h - G[i * N + j]; ok = solveReal(Float64Array.from(A), b, N); for (let i = 0; i < N; i++) P[i * N + j] = b[i]; }
+      if (!ok) continue;
+      for (let k = 0; k <= 14; k++) {
+        if (k) { const R = new Float64Array(N * N); for (let i = 0; i < N; i++) for (let m = 0; m < N; m++) { const a = P[i * N + m]; if (a) for (let j = 0; j < N; j++) R[i * N + j] += a * P[m * N + j]; } P = R; }
+        let n = 0; for (const v of P) n = Math.max(n, Math.abs(v)); if (!(n > 0) || !Number.isFinite(n)) { d = 0; break; }
+        for (let i = 0; i < N * N; i++) P[i] /= n; const L2 = 2 * L + Math.log(n); d = L2 - L; L = L2;
+      }
+      if (d > Math.log(10)) return true;
+    }
+    return false;
+  }
   // DC 掃引：素子 id の値 key（電源は 'v'）を vals の順に変えて動作点を求める
   sweep(id, vals, read, key = 'v') {
     const el = this.byId.get(id), src = el && el.K.src && key === 'v', keep = el && el.p[key];
@@ -467,6 +485,15 @@ export class Circuit {
     this.over = null; if (!src) { el.p = { ...el.p, [key]: keep }; if (el.K.make) el.K.make(el); }
     return out;
   }
+}
+// 往復の掃引：行きと帰りの値 { go, back }（どちらも X の順）。状態を覚える回路（シュミットトリガなど）では両者が違う
+export function sweepBoth(c, id, X, read, key) { const n = X.length, r = c.sweep(id, [...X, ...X.slice(0, -1).reverse()], read, key); return { go: r.slice(0, n), back: r.slice(n - 1).reverse() }; }
+// 行きと帰りの違い（ヒステリシス）。go・back：数の並び。違わなければ null、違えば切り替わる所 { go, back }（横軸の値。跳びがいちばん大きい所。跳びのない向きは null）
+export function hysteresis(X, go, back) {
+  const v = [...go, ...back].filter(Number.isFinite), pp = Math.max(...v) - Math.min(...v); if (!(pp > 1e-12)) return null;
+  if (!go.some((y, i) => Math.abs(y - back[i]) > 0.02 * pp)) return null;
+  const at = (Y) => { let k = 0, m = -1; for (let i = 1; i < X.length; i++) { const d = Math.abs(Y[i] - Y[i - 1]); if (d > m) { m = d; k = i; } } return m > 0.1 * pp ? (X[k] + X[k - 1]) / 2 : null; };
+  return { go: at(go), back: at(back) };
 }
 export const logspace = (a, b, n) => Array.from({ length: n }, (_, i) => a * (b / a) ** (i / (n - 1)));
 // 掃引の結果の最大を、細かく計算し直して求める。at(xs) → ys。端が最大・平らな所が続くときは null
